@@ -27,7 +27,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Liu-Bot24/ScreenTranslate-AI/releases) 下载 `YiQu-Setup-<版本>.exe` 并运行。安装无需管理员权限，也不需要单独安装 .NET。
+1. 从 [Releases](https://github.com/Liu-Bot24/YiQuTranslate-AI/releases) 下载 `YiQu-Setup-<版本>.exe` 并运行。安装无需管理员权限，也不需要单独安装 .NET。
 2. 打开“设置 → 翻译服务”，填写服务的接口地址、模型名称和 API Key。可以添加多个服务。
 3. 默认使用 Windows OCR 识别文字。如需离线识别效果更好的 RapidOCR，可在“设置 → 文字识别 OCR”中一键下载（约 128 MB），下载完成后保存设置即可。
 

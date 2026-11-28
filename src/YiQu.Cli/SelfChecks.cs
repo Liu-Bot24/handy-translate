@@ -39,6 +39,10 @@ internal static class SelfChecks
         Check(TranslationEngine.ResolveTarget("Meeting with 张三 tomorrow at the office", defaults) == "简体中文"
             && TranslationEngine.ResolveTarget("東京都は日本の首都である", defaults) == "简体中文", "English with a Chinese name, and Japanese, to Chinese");
 
+        Check(OcrEngine.JoinCjk("译 取 是 一 款 ， 好\n用 的 工 具 。") == "译取是一款，好\n用的工具。"
+            && OcrEngine.JoinCjk("これ は ペン") == "これはペン", "OCR spaces between CJK characters removed, line breaks kept");
+        Check(OcrEngine.JoinCjk("Hello world 你好 API") == "Hello world 你好 API" && OcrEngine.JoinCjk("안녕 하세요") == "안녕 하세요", "OCR spaces next to Latin text and in Korean kept");
+
         Check(ChatApi.ValidateEndpoint("http://127.0.0.1:1234/v1/chat/completions").IsLoopback, "local model endpoint allowed");
         foreach (var url in new[] { "http://example.com/v1/chat/completions", "https://x:y@example.com/", "https://example.com/?key=foo" }) {
             bool rejected = false;

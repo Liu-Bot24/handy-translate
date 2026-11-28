@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Globalization;
@@ -36,7 +37,7 @@ public static class OcrEngine
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         try
         {
-            return settings.Provider.ToLowerInvariant() switch
+            var result = settings.Provider.ToLowerInvariant() switch
             {
                 "windows" => await WindowsAsync(png, settings, timeout.Token),
                 "tesseract" => await TesseractAsync(png, settings, timeout.Token),
@@ -44,10 +45,19 @@ public static class OcrEngine
                 "vision" => await VisionAsync(png, settings, timeout.Token),
                 _ => throw new InvalidOperationException("OCR 引擎无效，请在设置中重新选择")
             };
+            return result with { Text = JoinCjk(result.Text) };
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new TimeoutException("识别超时"); }
     }
+
+    // Chinese and Japanese are written without spaces; Windows OCR (and Tesseract) put one between every character.
+    // Korean is not included because it separates words with spaces.
+    private const string Cjk = @"\p{IsCJKUnifiedIdeographs}\p{IsCJKUnifiedIdeographsExtensionA}\p{IsHiragana}\p{IsKatakana}\p{IsCJKSymbolsandPunctuation}\p{IsHalfwidthandFullwidthForms}";
+    private static readonly Regex CjkGap = new($"(?<=[{Cjk}])[ \\t\\u3000]+(?=[{Cjk}])", RegexOptions.Compiled);
+
+    /// <summary>Removes spaces between two CJK characters; spaces next to Latin text and line breaks stay.</summary>
+    internal static string JoinCjk(string text) => CjkGap.Replace(text, "");
 
     private static async Task<OcrResult> WindowsAsync(byte[] png, OcrSettings settings, CancellationToken token)
     {

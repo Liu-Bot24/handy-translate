@@ -34,6 +34,10 @@ internal static class SelfChecks
         var defaults = new AppSettings();
         Check(TranslationEngine.ResolveTarget("Hello world", defaults) == "简体中文", "English to Chinese");
         Check(TranslationEngine.ResolveTarget("你好世界", defaults) == "English", "Chinese to English");
+        Check(TranslationEngine.ResolveTarget("这个 function 的 return value 是什么", defaults) == "English"
+            && TranslationEngine.ResolveTarget("用 Python 写一个 web server", defaults) == "English", "Chinese with English terms to English");
+        Check(TranslationEngine.ResolveTarget("Meeting with 张三 tomorrow at the office", defaults) == "简体中文"
+            && TranslationEngine.ResolveTarget("東京都は日本の首都である", defaults) == "简体中文", "English with a Chinese name, and Japanese, to Chinese");
 
         Check(ChatApi.ValidateEndpoint("http://127.0.0.1:1234/v1/chat/completions").IsLoopback, "local model endpoint allowed");
         foreach (var url in new[] { "http://example.com/v1/chat/completions", "https://x:y@example.com/", "https://example.com/?key=foo" }) {

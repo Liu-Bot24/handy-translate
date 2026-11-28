@@ -174,9 +174,11 @@ public static class TranslationEngine
     /// </summary>
     public static string ResolveTarget(string text, AppSettings settings)
     {
-        int han = Regex.Matches(text, @"[\p{IsCJKUnifiedIdeographs}]").Count;
-        int letters = text.Count(char.IsLetter);
-        bool chinese = letters > 0 && han * 2 >= letters && !Regex.IsMatch(text, @"[\p{IsHiragana}\p{IsKatakana}\p{IsHangulSyllables}]");
+        int han = Regex.Matches(text, @"\p{IsCJKUnifiedIdeographs}").Count;
+        // A word in another script counts once, like one Chinese character, so a few English terms
+        // inside a Chinese sentence do not outweigh it (counting letters did).
+        int words = Regex.Matches(text, @"[^\P{L}\p{IsCJKUnifiedIdeographs}]+").Count;
+        bool chinese = han > 0 && han >= words && !Regex.IsMatch(text, @"[\p{IsHiragana}\p{IsKatakana}\p{IsHangulSyllables}]");
         bool primaryChinese = settings.PrimaryLanguage.Contains("中文", StringComparison.Ordinal) || settings.PrimaryLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
         if (primaryChinese) return chinese ? settings.SecondaryLanguage : settings.PrimaryLanguage;
         return $"{settings.PrimaryLanguage}（如果原文已是 {settings.PrimaryLanguage}，则翻译为 {settings.SecondaryLanguage}）";

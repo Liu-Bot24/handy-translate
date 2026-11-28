@@ -66,6 +66,8 @@ internal static class UiRenders
             Save(Home(settings, "", Array.Empty<TranslationResult>()), $"main-empty{suffix}.png", 820, 660);
             Save(new HistoryWindow(_ => { }, entries), $"history{suffix}.png", 920, 620);
             Save(new HistoryWindow(_ => { }, markdownEntries, markdown: true), $"history-markdown{suffix}.png", 920, 900);
+            Save(new HistoryWindow(_ => { }, entries, view: HistoryViews.Target), $"history-target{suffix}.png", 920, 620);
+            Save(new HistoryWindow(_ => { }, entries, view: HistoryViews.Source), $"history-source{suffix}.png", 920, 620);
             Save(Settings(settings, 0), $"settings-services{suffix}.png", 860, 720);
             Save(Settings(settings, 1), $"settings-ocr{suffix}.png", 860, 720);
             Save(Settings(new AppSettings(), 1), $"settings-windows-ocr{suffix}.png", 860, 720);

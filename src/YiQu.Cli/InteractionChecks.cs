@@ -127,6 +127,31 @@ internal static class InteractionChecks
         } finally { window.Close(); HistoryStore.PathOverride = null; File.Delete(file); }
     }
 
+    // The view toggle cycles bilingual → source → translation and reports each choice for saving.
+    static void CheckHistoryView()
+    {
+        var entries = new List<HistoryEntry> { new() { Source = "Source text", Target = "简体中文", Results = new() { new("A", "译文甲"), new("B", "译文乙") } } };
+        var saved = new List<string>();
+        var history = new HistoryWindow(_ => { }, entries, view: HistoryViews.Both, setView: saved.Add);
+        var texts = Field<List<MarkdownText>>(history, "texts");
+        var toggle = Field<ToggleButton>(history, "viewToggle");
+        var copy = Field<Button>(history, "copyButton");
+        string Shown() => string.Join("|", texts.Select(t => Find<TextBox>(t).First().Text));
+        string CopyLabel() => ((StackPanel)copy.Content).Children.OfType<TextBlock>().Last().Text;
+        string Preview() => Find<TextBlock>(Field<ListBox>(history, "list")).Last().Text;
+        void Next() { toggle.IsChecked = !toggle.IsChecked; toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); }
+        Check(Shown() == "Source text|译文甲|译文乙" && toggle.IsChecked == false && Preview() == "Source text", "history starts bilingual");
+        Next();
+        Check(Shown() == "Source text" && toggle.IsChecked == true && CopyLabel() == "复制原文" && saved.Last() == HistoryViews.Source, "second state shows only the source and copies it");
+        Next();
+        Check(Shown() == "译文甲|译文乙" && toggle.IsChecked == true && CopyLabel() == "复制译文" && Preview() == "译文甲" && saved.Last() == HistoryViews.Target,
+            "third state shows only translations, also in the list");
+        Next();
+        Check(Shown() == "Source text|译文甲|译文乙" && toggle.IsChecked == false && saved.SequenceEqual(new[] { "source", "target", "both" }), "fourth click returns to bilingual");
+        var reopened = new HistoryWindow(_ => { }, entries, view: HistoryViews.Target);
+        Check(Field<List<MarkdownText>>(reopened, "texts").Count == 2, "saved view is used when history opens");
+    }
+
     static async Task Verify()
     {
         var before = UserDataHashes();
@@ -225,6 +250,7 @@ internal static class InteractionChecks
         await CheckSourceEditing();
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();
+        CheckHistoryView();
         var preferences = new SettingsWindow(new AppSettings());
         preferences.SelectVerificationTab(1);
         var provider = Find<ComboBox>(preferences).Single(b => b.SelectedValuePath == "Tag");

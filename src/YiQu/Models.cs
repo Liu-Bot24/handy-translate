@@ -39,6 +39,14 @@ public sealed class AppSettings
     public bool SaveHistory { get; set; } = true;
     public bool MarkdownSource { get; set; }
     public bool MarkdownResults { get; set; } // Translation results and history.
+    public string HistoryView { get; set; } = HistoryViews.Both;
+}
+
+/// <summary>What the history window shows for each entry.</summary>
+public static class HistoryViews
+{
+    public const string Both = "both", Source = "source", Target = "target";
+    public static readonly string[] All = { Both, Source, Target };
 }
 
 public static class Languages

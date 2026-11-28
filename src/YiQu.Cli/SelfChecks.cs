@@ -19,7 +19,8 @@ internal static class SelfChecks
         Check(NativeDesktop.CanRestoreClipboard(8, 8, 10, 10, true) && !NativeDesktop.CanRestoreClipboard(8, 9, 10, 10, true) && !NativeDesktop.CanRestoreClipboard(8, 8, 10, 20, true)
             && NativeDesktop.CanRestoreClipboard(8, 8, 10, 0, false) && !NativeDesktop.CanRestoreClipboard(8, 9, 10, 0, false), "clipboard restore preserves newer copies");
 
-        foreach (var bad in new[] { "{\"Services\":null}", "{\"Ocr\":null}", "{\"Services\":[{\"SystemPrompt\":null}]}" }) {
+        Check(JsonSerializer.Deserialize<AppSettings>("{\"SaveHistory\":true}")!.HistoryView == HistoryViews.Both, "settings from 1.0.0 show history bilingual");
+        foreach (var bad in new[] { "{\"Services\":null}", "{\"Ocr\":null}", "{\"Services\":[{\"SystemPrompt\":null}]}", "{\"HistoryView\":\"all\"}" }) {
             bool rejected = false;
             try { SettingsStore.Validate(JsonSerializer.Deserialize<AppSettings>(bad)!); } catch (InvalidDataException) { rejected = true; }
             Check(rejected, "invalid configuration rejected without overwrite");

@@ -77,7 +77,7 @@ public static class SettingsStore
     /// <summary>Rejects files with missing values instead of silently replacing them with defaults.</summary>
     internal static void Validate(AppSettings s)
     {
-        if (s.Services is null || s.Ocr is null || string.IsNullOrWhiteSpace(s.PrimaryLanguage) || string.IsNullOrWhiteSpace(s.SecondaryLanguage))
+        if (s.Services is null || s.Ocr is null || string.IsNullOrWhiteSpace(s.PrimaryLanguage) || string.IsNullOrWhiteSpace(s.SecondaryLanguage) || !HistoryViews.All.Contains(s.HistoryView))
             throw new InvalidDataException("配置文件无效");
         foreach (var v in s.Services)
             if (v is null || v.Name is null || v.Endpoint is null || v.Model is null || v.ProtectedApiKey is null || v.SystemPrompt is null)

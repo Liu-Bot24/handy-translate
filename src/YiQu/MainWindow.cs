@@ -481,7 +481,8 @@ public sealed class MainWindow : ShellWindow
     void ShowHistory()
     {
         try {
-            var window = new HistoryWindow(text => { if (!busy) { SetSource(text); ShowApp(); } }, settings.MarkdownResults, SetResultMarkdown) { Owner = this };
+            var window = new HistoryWindow(text => { if (!busy) { SetSource(text); ShowApp(); } }, settings.MarkdownResults, SetResultMarkdown,
+                settings.HistoryView, view => { settings.HistoryView = view; Persist(); }) { Owner = this };
             window.SetReuseAvailable(!busy);
             openHistory = window;
             try { window.ShowDialog(); } finally { openHistory = null; }

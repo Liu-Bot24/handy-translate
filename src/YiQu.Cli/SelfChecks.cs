@@ -25,6 +25,10 @@ internal static class SelfChecks
             Check(rejected, "invalid configuration rejected without overwrite");
         }
 
+        Check(RapidOcrRuntime.IsBundledPath(Path.Combine(RapidOcrRuntime.Root, "rapidocr-x-1", "tools", "python.exe"))
+            && !RapidOcrRuntime.IsBundledPath(@"D:\envs\ocr\Scripts\python.exe") && !RapidOcrRuntime.IsBundledPath(RapidOcrRuntime.Root + "-other\\python.exe") && !RapidOcrRuntime.IsBundledPath(""),
+            "downloaded component path recognized, custom environments are not");
+
         var custom = new AppSettings { PrimaryLanguage = "English", SecondaryLanguage = "日本語" };
         Check(TranslationEngine.ResolveTarget("こんにちは", custom).Contains("如果原文"), "non-Chinese automatic target uses model language condition");
         var defaults = new AppSettings();

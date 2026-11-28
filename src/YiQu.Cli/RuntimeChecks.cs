@@ -63,6 +63,12 @@ internal static class RuntimeChecks
             // RapidOCR may return words of a short line as separate lines.
             Check(string.Join(" ", result.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Contains(TestImages.Sample, StringComparison.OrdinalIgnoreCase),
                 "downloaded runtime recognizes a generated image through the app worker");
+            if (string.Equals(root, Path.GetFullPath(RapidOcrRuntime.Root), StringComparison.OrdinalIgnoreCase)) {
+                // Saved settings leave the path empty for the downloaded component.
+                result = await OcrEngine.RecognizeAsync(image, new OcrSettings { Provider = "rapidocr", LocalPythonPath = "" }, CancellationToken.None);
+                Check(string.Join(" ", result.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Contains(TestImages.Sample, StringComparison.OrdinalIgnoreCase),
+                    "empty Python path uses the downloaded component");
+            }
         } finally { OcrEngine.Shutdown(); }
         Directory.Delete(test, true);
     }

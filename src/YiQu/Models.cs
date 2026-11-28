@@ -22,7 +22,7 @@ public sealed class OcrSettings
 {
     public string Provider { get; set; } = "windows"; // windows, rapidocr, tesseract, vision
     public string Language { get; set; } = "zh-Hans";
-    public string LocalPythonPath { get; set; } = "";
+    public string LocalPythonPath { get; set; } = ""; // Empty: the downloaded RapidOCR component. Otherwise a custom python.exe.
     public string TesseractPath { get; set; } = "tesseract.exe";
     public string TesseractLanguages { get; set; } = "chi_sim+eng";
     public string Endpoint { get; set; } = "";

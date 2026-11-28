@@ -171,8 +171,11 @@ public static class OcrEngine
     private static async Task<RapidWorker> EnsureWorkerAsync(string pythonPath, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(pythonPath) || !File.Exists(pythonPath))
-            throw new InvalidOperationException("RapidOCR 尚未就绪，请在设置中下载组件或检查自定义环境");
+        // Empty means the downloaded component, located through its current.json; a path is a custom environment.
+        if (string.IsNullOrWhiteSpace(pythonPath))
+            pythonPath = RapidOcrRuntime.InstalledPython() ?? throw new InvalidOperationException("RapidOCR 尚未就绪，请在设置中下载组件");
+        else if (!File.Exists(pythonPath))
+            throw new InvalidOperationException("自定义 Python 环境不存在，请检查设置");
         pythonPath = Path.GetFullPath(pythonPath);
         var script = Path.Combine(AppContext.BaseDirectory, "ocr_local.py");
         if (!File.Exists(script)) throw new InvalidOperationException("缺少 ocr_local.py，请重新安装");

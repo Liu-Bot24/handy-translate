@@ -63,6 +63,8 @@ public static class SettingsStore
         Validate(settings);
         foreach (var service in settings.Services)
             if (service.SystemPrompt == TranslationService.PreviousDefaultPrompt) service.SystemPrompt = TranslationService.DefaultPrompt;
+        // 1.0.0 stored the downloaded component's full path, which breaks when the component is reinstalled elsewhere.
+        if (RapidOcrRuntime.IsBundledPath(settings.Ocr.LocalPythonPath)) settings.Ocr.LocalPythonPath = "";
         return settings;
     }
 

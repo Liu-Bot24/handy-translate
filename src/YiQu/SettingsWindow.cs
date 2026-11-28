@@ -199,8 +199,8 @@ public sealed class SettingsWindow : ShellWindow
         var cancelDownload = Theme.TextButton("取消下载", (_, _) => download?.Cancel()).With(b => { b.Visibility = Visibility.Collapsed; b.Margin = new Thickness(8, 0, 0, 0); });
         controls.Children.Add(install); controls.Children.Add(cancelDownload);
         var customPanel = new StackPanel();
-        var python = Field(customPanel, "Python 路径", draft.Ocr.LocalPythonPath, hint: "已安装 RapidOCR 的 python.exe");
-        bool hasCustom = !string.IsNullOrWhiteSpace(draft.Ocr.LocalPythonPath) && !string.Equals(draft.Ocr.LocalPythonPath, installedPython, StringComparison.OrdinalIgnoreCase);
+        bool hasCustom = !string.IsNullOrWhiteSpace(draft.Ocr.LocalPythonPath) && !RapidOcrRuntime.IsBundledPath(draft.Ocr.LocalPythonPath);
+        var python = Field(customPanel, "Python 路径", hasCustom ? draft.Ocr.LocalPythonPath : "", hint: "已安装 RapidOCR 的 python.exe");
         var custom = new CheckBox { Content = "使用自定义 Python 环境", IsChecked = hasCustom, Margin = new Thickness(0, 18, 0, 0) };
         rapid.Children.Add(custom); rapid.Children.Add(customPanel);
         customPanel.Visibility = hasCustom ? Visibility.Visible : Visibility.Collapsed;
@@ -237,11 +237,12 @@ public sealed class SettingsWindow : ShellWindow
         provider.SelectionChanged += (_, _) => UpdateVisibility(); UpdateVisibility();
         saveFields.Add(() => {
             draft.Ocr.Provider = provider.SelectedValue as string ?? "windows"; draft.Ocr.Language = language.Text.Trim();
-            draft.Ocr.LocalPythonPath = custom.IsChecked == true ? python.Text.Trim() : installedPython ?? ""; draft.Ocr.TesseractPath = path.Text.Trim(); draft.Ocr.TesseractLanguages = languages.Text.Trim();
+            draft.Ocr.LocalPythonPath = custom.IsChecked == true ? python.Text.Trim() : ""; draft.Ocr.TesseractPath = path.Text.Trim(); draft.Ocr.TesseractLanguages = languages.Text.Trim();
             draft.Ocr.Endpoint = endpoint.Text.Trim(); draft.Ocr.Model = model.Text.Trim();
             draft.Ocr.ProtectedApiKey = ProtectedSecret(key);
             if (draft.Ocr.Provider == "vision") { ValidateEndpoint(draft.Ocr.Endpoint, "视觉 OCR"); if (string.IsNullOrWhiteSpace(draft.Ocr.Model)) throw new InvalidOperationException("请填写视觉模型名称"); }
-            if (draft.Ocr.Provider == "rapidocr" && !File.Exists(draft.Ocr.LocalPythonPath)) throw new InvalidOperationException("请先下载 RapidOCR 组件，或选择有效的自定义环境");
+            if (draft.Ocr.Provider == "rapidocr" && (custom.IsChecked == true ? !File.Exists(draft.Ocr.LocalPythonPath) : RapidOcrRuntime.InstalledPython() == null))
+                throw new InvalidOperationException("请先下载 RapidOCR 组件，或选择有效的自定义环境");
         });
         return page;
     }

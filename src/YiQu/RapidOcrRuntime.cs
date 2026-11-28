@@ -31,6 +31,12 @@ public static class RapidOcrRuntime
         return client;
     }
     public static string Root => Path.Combine(SettingsStore.DirectoryPath, "ocr");
+    /// <summary>True for a python.exe inside the downloaded component folder (any version of it).</summary>
+    public static bool IsBundledPath(string path)
+    {
+        try { return Path.GetFullPath(path).StartsWith(Path.GetFullPath(Root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
     public static long DownloadBytes { get { long size = 0; foreach (var f in Bundle.Files) size += f.Size; return size; } }
     static Manifest LoadManifest()
     {

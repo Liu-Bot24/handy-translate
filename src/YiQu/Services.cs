@@ -105,17 +105,35 @@ public static class SettingsStore
 public static class HistoryStore
 {
     const int Limit = 300;
-    static string FilePath => Path.Combine(SettingsStore.DirectoryPath, "history.json");
+    /// <summary>For tests: keeps the checks away from the user's history.</summary>
+    internal static string? PathOverride { get; set; }
+    static string FilePath => PathOverride ?? Path.Combine(SettingsStore.DirectoryPath, "history.json");
+    /// <summary>Raised on the calling thread after a translation is added.</summary>
+    public static event Action? Added;
 
     public static List<HistoryEntry> Load() =>
         File.Exists(FilePath) ? JsonSerializer.Deserialize<List<HistoryEntry>>(File.ReadAllText(FilePath), SettingsStore.Json) ?? new() : new();
-    public static void Save(List<HistoryEntry> items) => SettingsStore.AtomicWrite(FilePath, JsonSerializer.Serialize(items, SettingsStore.Json));
+    static void Save(List<HistoryEntry> items) => SettingsStore.AtomicWrite(FilePath, JsonSerializer.Serialize(items, SettingsStore.Json));
     public static void Add(HistoryEntry item)
     {
         var items = Load();
         items.Insert(0, item);
         Save(items.Where((x, i) => x.Favorite || i < Limit).ToList());
+        Added?.Invoke();
     }
+    /// <summary>
+    /// Applies <paramref name="change"/> to the saved list, read again from disk so entries added since the
+    /// caller loaded its copy are kept, and returns the saved list.
+    /// </summary>
+    public static List<HistoryEntry> Update(Action<List<HistoryEntry>> change)
+    {
+        var items = Load();
+        change(items);
+        Save(items);
+        return items;
+    }
+    /// <summary>Whether two copies (for example one loaded earlier) describe the same translation.</summary>
+    public static bool Same(HistoryEntry a, HistoryEntry b) => a.Time == b.Time && a.Source == b.Source;
 }
 
 /// <summary>OpenAI-compatible chat completions, shared by translation and vision OCR.</summary>

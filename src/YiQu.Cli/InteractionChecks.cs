@@ -94,6 +94,39 @@ internal static class InteractionChecks
         Check(!Find<TextBlock>(new SettingsWindow(new AppSettings())).Any(t => t.Text == "被占用"), "no conflict mark when every shortcut is registered");
     }
 
+    // History opens during a running task; reusing a source waits for it, and a translation that finishes shows up.
+    // Uses a temporary history file, never the user's.
+    static async Task CheckHistoryWhileBusy()
+    {
+        string file = Path.Combine(Path.GetTempPath(), "YiQu-history-test-" + Guid.NewGuid().ToString("N") + ".json");
+        HistoryStore.PathOverride = file;
+        var window = new MainWindow(new AppSettings { SaveHistory = false }, desktopIntegration: false) { Left = -4000, Top = 0 };
+        try {
+            HistoryStore.Add(new HistoryEntry { Source = "earlier source", Target = "English", Results = new() { new("A", "earlier translation") } });
+            window.Show();
+            window.SetVerificationContent("running", new List<TranslationResult>(), "", busyState: true);
+            var inspected = new TaskCompletionSource();
+            // Runs inside the history dialog's message loop.
+            _ = window.Dispatcher.BeginInvoke(() => {
+                var history = Application.Current.Windows.OfType<HistoryWindow>().Single();
+                try {
+                    var reuse = Find<Button>(history).Single(b => b.Content is StackPanel p && p.Children.OfType<TextBlock>().Any(t => t.Text == "使用原文"));
+                    var list = Field<ListBox>(history, "list");
+                    Check(history.IsVisible && list.Items.Count == 1 && !reuse.IsEnabled, "history opens while a task runs, with reuse waiting for it");
+                    HistoryStore.Add(new HistoryEntry { Source = "finished source", Target = "English", Results = new() { new("A", "finished translation") } });
+                    Check(list.Items.Count == 2, "a translation finished while history is open appears in the list");
+                    window.GetType().GetMethod("SetBusy", Private)!.Invoke(window, new object[] { false });
+                    Check(reuse.IsEnabled, "reuse becomes available when the task ends");
+                    inspected.SetResult();
+                } catch (Exception ex) { inspected.SetException(ex); }
+                finally { history.Close(); }
+            }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Call(window, "ShowHistory");
+            await inspected.Task;
+            Check(Field<TextBlock>(window, "status").Text == "", "opening history while busy shows no wait message");
+        } finally { window.Close(); HistoryStore.PathOverride = null; File.Delete(file); }
+    }
+
     static async Task Verify()
     {
         var before = UserDataHashes();
@@ -191,6 +224,7 @@ internal static class InteractionChecks
         sourceToggle.IsChecked = false; sourceToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await CheckSourceEditing();
         await CheckShortcutConflicts();
+        await CheckHistoryWhileBusy();
         var preferences = new SettingsWindow(new AppSettings());
         preferences.SelectVerificationTab(1);
         var provider = Find<ComboBox>(preferences).Single(b => b.SelectedValuePath == "Tag");

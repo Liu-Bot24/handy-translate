@@ -9,7 +9,9 @@ namespace YiQu;
 
 public sealed class HistoryWindow : ShellWindow
 {
-    readonly List<HistoryEntry> entries;
+    List<HistoryEntry> entries;
+    readonly bool persistent; // False for sample data: changes stay in memory.
+    bool reuseAvailable = true;
     readonly ListBox list = new() { Padding = new Thickness(6) };
     readonly StackPanel detail = new() { Margin = new Thickness(22, 4, 22, 22) };
     readonly TextBlock listEmpty = Theme.Text("", 12.5, "TextFaint").With(t => { t.HorizontalAlignment = HorizontalAlignment.Center; t.VerticalAlignment = VerticalAlignment.Center; t.TextAlignment = TextAlignment.Center; });
@@ -20,7 +22,13 @@ public sealed class HistoryWindow : ShellWindow
     readonly ToggleButton markdownToggle;
     readonly List<MarkdownText> texts = new();
     readonly Action<string> reuse;
-    public HistoryWindow(Action<string> reuse, bool markdown, Action<bool> setMarkdown) : this(reuse, HistoryStore.Load(), markdown, setMarkdown) { }
+    public HistoryWindow(Action<string> reuse, bool markdown, Action<bool> setMarkdown) : this(reuse, HistoryStore.Load(), markdown, setMarkdown)
+    {
+        // A translation that finishes while this window is open shows up here.
+        persistent = true;
+        HistoryStore.Added += Reload;
+        Closed += (_, _) => HistoryStore.Added -= Reload;
+    }
     internal HistoryWindow(Action<string> reuse, List<HistoryEntry> initialEntries, bool markdown = false, Action<bool>? setMarkdown = null) : base("历史与收藏", dialog: true)
     {
         this.reuse = reuse; entries = initialEntries;
@@ -53,7 +61,8 @@ public sealed class HistoryWindow : ShellWindow
         var actions = new DockPanel { Margin = new Thickness(22, 14, 14, 6) }; DockPanel.SetDock(actions, Dock.Top); detailPanel.Children.Add(actions);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal }; DockPanel.SetDock(buttons, Dock.Right); actions.Children.Add(buttons);
         favorite = Theme.IconButton(Theme.IconStar, "收藏", (_, _) => ToggleFavorite());
-        reuseButton = Theme.TextButton("使用原文", (_, _) => { if (Selected is { } entry) { reuse(entry.Source); Close(); } }, "Ghost", Theme.IconReuse);
+        reuseButton = Theme.TextButton("使用原文", (_, _) => { if (Selected is { } entry && reuseAvailable) { reuse(entry.Source); Close(); } }, "Ghost", Theme.IconReuse);
+        ToolTipService.SetShowOnDisabled(reuseButton, true);
         copyButton = Theme.TextButton("复制译文", (_, _) => Copy(), "Ghost", Theme.IconCopy);
         deleteButton = Theme.IconButton(Theme.IconDelete, "删除", (_, _) => Delete());
         buttons.Children.Add(markdownToggle); buttons.Children.Add(favorite); buttons.Children.Add(reuseButton); buttons.Children.Add(copyButton); buttons.Children.Add(deleteButton);
@@ -66,12 +75,24 @@ public sealed class HistoryWindow : ShellWindow
         Refresh();
     }
     HistoryEntry? Selected => (list.SelectedItem as ListBoxItem)?.Tag as HistoryEntry;
+    /// <summary>While the main window is recognizing or translating, its source cannot be replaced; browsing stays available.</summary>
+    internal void SetReuseAvailable(bool available)
+    {
+        reuseAvailable = available;
+        reuseButton.IsEnabled = available && Selected != null;
+        reuseButton.ToolTip = available ? null : "当前任务完成后可用";
+    }
+    void Reload()
+    {
+        try { entries = HistoryStore.Load(); Refresh(); }
+        catch (Exception ex) { status.Text = "读取历史失败：" + ex.Message; }
+    }
     void Refresh()
     {
         var selected = Selected; list.Items.Clear();
         foreach (var entry in entries.Where(e => favoritesOnly.IsChecked != true || e.Favorite).OrderByDescending(e => e.Time)) {
             var item = new ListBoxItem { Tag = entry, Content = ListRow(entry) };
-            list.Items.Add(item); if (ReferenceEquals(selected, entry)) list.SelectedItem = item;
+            list.Items.Add(item); if (selected != null && HistoryStore.Same(selected, entry)) list.SelectedItem = item;
         }
         if (list.SelectedIndex < 0 && list.Items.Count > 0) list.SelectedIndex = 0;
         listEmpty.Text = entries.Count == 0 ? "暂无记录" : "暂无收藏";
@@ -94,7 +115,8 @@ public sealed class HistoryWindow : ShellWindow
     void ShowDetail()
     {
         var entry = Selected; detail.Children.Clear(); texts.Clear();
-        foreach (var button in new Control[] { markdownToggle, favorite, reuseButton, copyButton, deleteButton }) button.IsEnabled = entry != null;
+        foreach (var button in new Control[] { markdownToggle, favorite, copyButton, deleteButton }) button.IsEnabled = entry != null;
+        reuseButton.IsEnabled = entry != null && reuseAvailable;
         if (entry == null) {
             meta.Text = "";
             detail.Children.Add(Theme.Text(entries.Count == 0 ? "暂无记录" : "选择一条记录", 13, "TextFaint").With(t => { t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new Thickness(0, 120, 0, 0); }));
@@ -120,9 +142,21 @@ public sealed class HistoryWindow : ShellWindow
         }
     }
     static UIElement SectionLabel(string text) => Theme.Text(text, 12.5, "TextFaint", FontWeights.SemiBold).With(t => t.Margin = new Thickness(0, 0, 0, 8));
-    void Persist() { try { HistoryStore.Save(entries); Refresh(); } catch (Exception ex) { status.Text = "保存历史失败：" + ex.Message; } }
-    void ToggleFavorite() { if (Selected is { } entry) { entry.Favorite = !entry.Favorite; Persist(); } }
+    /// <summary>Applies a change to the saved history (not this window's copy alone), then shows the result.</summary>
+    void Mutate(Action<List<HistoryEntry>> change)
+    {
+        try {
+            if (persistent) entries = HistoryStore.Update(change); else change(entries);
+            Refresh();
+        } catch (Exception ex) { status.Text = "保存历史失败：" + ex.Message; }
+    }
+    void ToggleFavorite()
+    {
+        if (Selected is not { } entry) return;
+        bool favorite = !entry.Favorite;
+        Mutate(items => { foreach (var item in items.Where(e => HistoryStore.Same(e, entry))) item.Favorite = favorite; });
+    }
     void Copy() { if (Selected is not { } entry) return; try { var text = string.Join("\n\n", entry.Results.Where(r => r.Error == null).Select(r => r.Text)); if (text.Length > 0) { Clipboard.SetText(text); status.Text = "已复制"; } } catch (Exception ex) { status.Text = "复制失败：" + ex.Message; } }
-    void Delete() { if (Selected is { } entry && MessageBox.Show(this, "删除这条记录？", "删除记录", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) { entries.Remove(entry); Persist(); } }
-    void Clear() { var count = entries.Count(e => !e.Favorite); if (count == 0) return; if (MessageBox.Show(this, $"清空 {count} 条未收藏的记录？", "清空历史", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) { entries.RemoveAll(e => !e.Favorite); Persist(); } }
+    void Delete() { if (Selected is { } entry && MessageBox.Show(this, "删除这条记录？", "删除记录", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) Mutate(items => items.RemoveAll(e => HistoryStore.Same(e, entry))); }
+    void Clear() { var count = entries.Count(e => !e.Favorite); if (count == 0) return; if (MessageBox.Show(this, $"清空 {count} 条未收藏的记录？", "清空历史", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) Mutate(items => items.RemoveAll(e => !e.Favorite)); }
 }

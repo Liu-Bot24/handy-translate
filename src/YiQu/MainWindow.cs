@@ -39,6 +39,7 @@ public sealed class MainWindow : ShellWindow
     CancellationTokenSource? active;
     CancellationTokenSource? warmup;
     HotkeyManager? hotkeys;
+    HistoryWindow? openHistory;
     Forms.NotifyIcon? tray;
     bool quitting;
     bool busy;
@@ -284,6 +285,7 @@ public sealed class MainWindow : ShellWindow
         translate.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
         cancel.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         progress.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        openHistory?.SetReuseAvailable(!value);
     }
     void ClearCards() { StopSpeech(); cards.Children.Clear(); resultViews.Clear(); emptyState.Visibility = Visibility.Visible; }
     void ClearPanel()
@@ -475,5 +477,14 @@ public sealed class MainWindow : ShellWindow
         var window = new SettingsWindow(settings, hotkeys?.Failed) { Owner = this };
         if (window.ShowDialog() == true && window.Result != null) { settings = window.Result; SetStatus("设置已保存"); _ = WarmUpOcrAsync(); }
     }
-    void ShowHistory() { if (busy) { SetStatus("请等待当前任务完成"); return; } try { new HistoryWindow(text => { SetSource(text); ShowApp(); }, settings.MarkdownResults, SetResultMarkdown) { Owner = this }.ShowDialog(); } catch (Exception ex) { SetStatus("读取历史失败：" + ex.Message); } }
+    /// <summary>History can be browsed while a task runs; only reusing a source waits for the task to finish.</summary>
+    void ShowHistory()
+    {
+        try {
+            var window = new HistoryWindow(text => { if (!busy) { SetSource(text); ShowApp(); } }, settings.MarkdownResults, SetResultMarkdown) { Owner = this };
+            window.SetReuseAvailable(!busy);
+            openHistory = window;
+            try { window.ShowDialog(); } finally { openHistory = null; }
+        } catch (Exception ex) { SetStatus("读取历史失败：" + ex.Message); }
+    }
 }

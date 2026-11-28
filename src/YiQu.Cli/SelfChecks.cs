@@ -56,6 +56,18 @@ internal static class SelfChecks
         Check(MarkdownView.SourceOffset(markdown, "alpha beta gamma\r\n") == markdown.IndexOf("- item"), "preview position at a line start maps to that line");
         Check(MarkdownView.SourceOffset(markdown, "☐ alpha") == 0, "unrendered characters do not move the source position");
 
+        string historyFile = Path.Combine(Path.GetTempPath(), "YiQu-history-test-" + Guid.NewGuid().ToString("N") + ".json");
+        HistoryStore.PathOverride = historyFile;
+        try {
+            HistoryStore.Add(new HistoryEntry { Source = "first" });
+            var stale = HistoryStore.Load(); // A history window opened now...
+            HistoryStore.Add(new HistoryEntry { Source = "second" }); // ...while a translation finishes.
+            HistoryStore.Update(items => { foreach (var e in items.Where(e => HistoryStore.Same(e, stale[0]))) e.Favorite = true; });
+            var saved = HistoryStore.Load();
+            Check(saved.Count == 2 && saved.Single(e => e.Source == "first").Favorite && !saved.Single(e => e.Source == "second").Favorite,
+                "changing an older copy of the history keeps entries added since");
+        } finally { HistoryStore.PathOverride = null; File.Delete(historyFile); }
+
         var secret = "test-only-not-a-real-key";
         var encrypted = Secrets.Protect(secret);
         Check(encrypted != secret && Secrets.Unprotect(encrypted) == secret, "DPAPI roundtrip");

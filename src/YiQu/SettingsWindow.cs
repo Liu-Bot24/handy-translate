@@ -18,10 +18,13 @@ public sealed class SettingsWindow : ShellWindow
     readonly List<Action> saveFields = new();
     readonly TextBlock error = Theme.Text("", 12.5, "Danger").With(t => t.VerticalAlignment = VerticalAlignment.Center);
     readonly Button save;
+    readonly IReadOnlyCollection<Hotkey> unavailableKeys;
     CancellationTokenSource? download;
     public AppSettings? Result { get; private set; }
-    public SettingsWindow(AppSettings current) : base("设置", dialog: true)
+    /// <param name="unavailableKeys">Global shortcuts that could not be registered because another program holds them.</param>
+    public SettingsWindow(AppSettings current, IReadOnlyCollection<Hotkey>? unavailableKeys = null) : base("设置", dialog: true)
     {
+        this.unavailableKeys = unavailableKeys ?? Array.Empty<Hotkey>();
         draft = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(current)) ?? new();
         Title = "设置 · 译取"; Width = 860; Height = 720; MinWidth = 660; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -260,17 +263,22 @@ public sealed class SettingsWindow : ShellWindow
         var primary = LanguagePicker(left, "主要语言", draft.PrimaryLanguage);
         var secondary = LanguagePicker(right, "次要语言", draft.SecondaryLanguage);
 
-        var keys = Section(page, "快捷键");
+        var keys = Section(page, "快捷键", unavailableKeys.Count > 0 ? "标为“被占用”的快捷键已被其他程序使用，关闭占用它的程序后重启译取即可恢复。" : null);
         var list = new Grid { Margin = new Thickness(0, 10, 0, 0) };
-        list.ColumnDefinitions.Add(new ColumnDefinition()); list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var shortcuts = new[] { ("划词翻译", "Alt+Q"), ("截图翻译", "Alt+W"), ("输入翻译", "Alt+E"), ("截图 OCR", "Alt+R"), ("剪贴板翻译", "Alt+C"), ("翻译输入内容", "Ctrl+Enter"), ("取消 / 隐藏窗口", "Esc") };
+        list.ColumnDefinitions.Add(new ColumnDefinition()); list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var shortcuts = HotkeyManager.All.Select(k => (HotkeyManager.Title(k), HotkeyManager.Label(k), unavailableKeys.Contains(k)))
+            .Append(("翻译输入内容", "Ctrl+Enter", false)).Append(("取消 / 隐藏窗口", "Esc", false)).ToArray();
         for (int i = 0; i < shortcuts.Length; i++) {
             list.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var row = new Border { BorderThickness = new Thickness(0, i == 0 ? 0 : 1, 0, 0), Padding = new Thickness(0, 9, 0, 9) }.Ref(Border.BorderBrushProperty, "Stroke");
-            Grid.SetRow(row, i); Grid.SetColumnSpan(row, 2); list.Children.Add(row);
+            Grid.SetRow(row, i); Grid.SetColumnSpan(row, 3); list.Children.Add(row);
             var label = Theme.Text(shortcuts[i].Item1, 13, "Text").With(t => { t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(0, 9, 0, 9); });
             Grid.SetRow(label, i); list.Children.Add(label);
-            var kbd = Theme.Kbd(shortcuts[i].Item2); Grid.SetRow(kbd, i); Grid.SetColumn(kbd, 1); list.Children.Add(kbd);
+            if (shortcuts[i].Item3) {
+                var taken = Theme.Text("被占用", 12, "Danger").With(t => { t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(0, 0, 10, 0); });
+                Grid.SetRow(taken, i); Grid.SetColumn(taken, 1); list.Children.Add(taken);
+            }
+            var kbd = Theme.Kbd(shortcuts[i].Item2); Grid.SetRow(kbd, i); Grid.SetColumn(kbd, 2); list.Children.Add(kbd);
         }
         keys.Children.Add(list);
         saveFields.Add(() => { draft.SaveHistory = history.IsChecked == true; draft.PrimaryLanguage = primary(); draft.SecondaryLanguage = secondary(); if (draft.PrimaryLanguage.Length == 0 || draft.SecondaryLanguage.Length == 0) throw new InvalidOperationException("请填写自定义语言名称"); if (draft.PrimaryLanguage == draft.SecondaryLanguage) throw new InvalidOperationException("主要语言和次要语言不能相同"); });

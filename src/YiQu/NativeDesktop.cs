@@ -27,6 +27,10 @@ public sealed class HotkeyManager : IDisposable
     private bool disposed;
     public IReadOnlyList<Hotkey> Failed { get; }
     public static string Label(Hotkey key) => "Alt+" + Letters[key];
+    public static string Title(Hotkey key) => key switch {
+        Hotkey.Selection => "划词翻译", Hotkey.Capture => "截图翻译", Hotkey.Input => "输入翻译", Hotkey.CaptureOcr => "截图 OCR", _ => "剪贴板翻译"
+    };
+    public static IEnumerable<Hotkey> All => Enum.GetValues<Hotkey>();
 
     public HotkeyManager(Window owner, Action<Hotkey> callback)
     {

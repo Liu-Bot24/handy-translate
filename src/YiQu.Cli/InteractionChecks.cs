@@ -78,6 +78,22 @@ internal static class InteractionChecks
         } finally { window.Close(); }
     }
 
+    // A shortcut conflict reported at startup must stay visible while the OCR model loads, and the settings page marks it.
+    static async Task CheckShortcutConflicts()
+    {
+        var settings = new AppSettings { SaveHistory = false, Ocr = new() { Provider = "rapidocr", LocalPythonPath = @"C:\YiQu-test-missing\python.exe" } };
+        var window = new MainWindow(settings, desktopIntegration: false);
+        var status = Field<TextBlock>(window, "status");
+        window.SetVerificationContent("", new List<TranslationResult>(), "快捷键已被其他程序占用：Alt+Q");
+        var warmup = (Task)window.GetType().GetMethod("WarmUpOcrAsync", Private)!.Invoke(window, null)!;
+        await warmup;
+        Check(status.Text.StartsWith("快捷键已被其他程序占用：Alt+Q；OCR 模型加载失败"), "OCR loading keeps the shortcut conflict message visible");
+        window.Close();
+        var marked = new SettingsWindow(new AppSettings(), new[] { Hotkey.Selection });
+        Check(Find<TextBlock>(marked).Count(t => t.Text == "被占用") == 1, "settings mark the shortcut held by another program");
+        Check(!Find<TextBlock>(new SettingsWindow(new AppSettings())).Any(t => t.Text == "被占用"), "no conflict mark when every shortcut is registered");
+    }
+
     static async Task Verify()
     {
         var before = UserDataHashes();
@@ -174,6 +190,7 @@ internal static class InteractionChecks
         Check(input.Visibility == Visibility.Visible && sourceView.Visibility == Visibility.Collapsed, "empty source shows the editor");
         sourceToggle.IsChecked = false; sourceToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await CheckSourceEditing();
+        await CheckShortcutConflicts();
         var preferences = new SettingsWindow(new AppSettings());
         preferences.SelectVerificationTab(1);
         var provider = Find<ComboBox>(preferences).Single(b => b.SelectedValuePath == "Tag");

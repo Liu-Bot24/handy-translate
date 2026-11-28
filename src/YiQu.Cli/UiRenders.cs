@@ -75,6 +75,8 @@ internal static class UiRenders
         Save(Home(settings, source, Array.Empty<TranslationResult>(), busy: true), "main-busy.png", 820, 660);
         Save(Home(settings, "Example text for failure rendering.", new[] { new TranslationResult("失败状态示例", "", "无法连接服务，请检查网络和接口地址") }), "main-error.png", 820, 660);
         Save(Settings(settings, 2), "settings-general.png", 860, 720);
+        var conflict = new SettingsWindow(settings, new[] { Hotkey.Selection, Hotkey.Clipboard }); conflict.SelectVerificationTab(2);
+        Save(conflict, "settings-general-conflict.png", 860, 900);
         Save(new HistoryWindow(_ => { }, new List<HistoryEntry>()), "history-empty.png", 920, 620);
     }
 

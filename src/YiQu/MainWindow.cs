@@ -204,13 +204,19 @@ public sealed class MainWindow : ShellWindow
     {
         warmup?.Cancel();
         var cancellation = new CancellationTokenSource(); warmup = cancellation;
+        // The loading notice only uses an empty status bar, so it never hides a message such as a shortcut conflict.
+        const string Loading = "正在加载 OCR 模型…";
         bool localModel = settings.Ocr.Provider.Equals("rapidocr", StringComparison.OrdinalIgnoreCase);
-        if (localModel && !busy) SetStatus("正在加载 OCR 模型…");
+        if (localModel && !busy && status.Text.Length == 0) SetStatus(Loading);
         try {
             await OcrEngine.WarmUpAsync(settings.Ocr, cancellation.Token);
-            if (localModel && !busy && !cancellation.IsCancellationRequested && !quitting) SetStatus("");
-        } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-          catch (Exception ex) { if (!busy && !quitting) SetStatus("OCR 模型加载失败：" + ex.Message); }
+            if (status.Text == Loading) SetStatus("");
+        } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { if (status.Text == Loading) SetStatus(""); }
+          catch (Exception ex) {
+            if (busy || quitting) return;
+            string failure = "OCR 模型加载失败：" + ex.Message;
+            SetStatus(status.Text.Length == 0 || status.Text == Loading ? failure : status.Text + "；" + failure);
+        }
         finally { if (ReferenceEquals(warmup, cancellation)) warmup = null; cancellation.Dispose(); }
     }
     async Task HandleHotkey(Hotkey key)
@@ -466,7 +472,7 @@ public sealed class MainWindow : ShellWindow
     {
         ShowApp();
         if (busy) { SetStatus("请等待当前任务完成"); return; }
-        var window = new SettingsWindow(settings) { Owner = this };
+        var window = new SettingsWindow(settings, hotkeys?.Failed) { Owner = this };
         if (window.ShowDialog() == true && window.Result != null) { settings = window.Result; SetStatus("设置已保存"); _ = WarmUpOcrAsync(); }
     }
     void ShowHistory() { if (busy) { SetStatus("请等待当前任务完成"); return; } try { new HistoryWindow(text => { SetSource(text); ShowApp(); }, settings.MarkdownResults, SetResultMarkdown) { Owner = this }.ShowDialog(); } catch (Exception ex) { SetStatus("读取历史失败：" + ex.Message); } }

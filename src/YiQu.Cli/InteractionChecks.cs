@@ -155,6 +155,8 @@ internal static class InteractionChecks
             HistoryStore.Add(new HistoryEntry { Source = "earlier source", Target = "English", Results = new() { new("A", "earlier translation") } });
             window.Show();
             window.SetVerificationContent("running", new List<TranslationResult>(), "", busyState: true);
+            var cancel = Field<Button>(window, "cancel");
+            Check(cancel.Visibility == Visibility.Visible && !cancel.IsEnabled, "busy phases without a token disable cancellation");
             var inspected = new TaskCompletionSource();
             // Runs inside the history dialog's message loop.
             _ = window.Dispatcher.BeginInvoke(() => {
@@ -246,6 +248,15 @@ internal static class InteractionChecks
         Check(await request == "Clipboard translation fixture", "clipboard click submits fresh text without a second click");
         await Until(() => !Field<bool>(window, "busy"));
         Check(Find<TextBox>(cards).Any(b => b.Text == "本地测试译文"), "clipboard translation displays the response");
+        Click(clipboardButton);
+        using (var pending = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5))) {
+            var cancel = Field<Button>(window, "cancel");
+            Check(cancel.IsEnabled && cancel.Visibility == Visibility.Visible, "an in-flight request offers cancellation");
+            Click(cancel);
+            await Until(() => !Field<bool>(window, "busy"));
+            Check(cancel.Visibility == Visibility.Collapsed && clear.IsEnabled &&
+                Field<TextBlock>(window, "status").Text == "已取消", "cancellation restores the idle controls and status");
+        }
         clipboard = new DataObject(); input.Text = "previous source"; Click(clipboardButton);
         Check(input.Text == "" && !listener.Pending(), "empty clipboard never resubmits previous input");
 

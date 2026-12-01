@@ -284,6 +284,7 @@ public sealed class MainWindow : ShellWindow
         clear.IsEnabled = !value;
         translate.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
         cancel.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        cancel.IsEnabled = value && active != null;
         progress.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         openHistory?.SetReuseAvailable(!value);
     }

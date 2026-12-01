@@ -309,7 +309,7 @@ public sealed class MainWindow : ShellWindow
     {
         var position = sourceView.GetPositionFromPoint(point, true);
         if (position == null || InLink(position)) return false;
-        EditSource(MarkdownView.SourceOffset(input.Text, new TextRange(sourceView.Document.ContentStart, position).Text));
+        EditSource(MarkdownView.SourceOffset(input.Text, sourceView.Document.ContentStart, position));
         return true;
     }
     void EditSource(int caret)

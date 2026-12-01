@@ -14,6 +14,8 @@ internal static class RegressionProperties
         check(true, "OCR preserves each script boundary and line break, and a second pass changes nothing");
         Emphasis();
         check(true, "CJK punctuation produces actual bold/italic spans and code keeps literal markers");
+        SourcePositions();
+        check(true, "every caret in a literal after a link maps past the hidden destination");
         Clipboard();
         check(true, "only the observed clipboard generation and authorized owner allow restoration");
         Settings();
@@ -76,6 +78,24 @@ internal static class RegressionProperties
                 new TextRange(span!.ContentStart, span.ContentEnd).Text == content &&
                 MarkdownView.PlainText(source).TrimEnd() == content + next, source);
             Expect(MarkdownView.PlainText("\x60" + source + "\x60").TrimEnd() == source, source + " in code");
+        }
+    }
+
+    static void SourcePositions()
+    {
+        foreach (var word in new[] { "abc", "label", "译取" })
+        foreach (var prefix in new[] { "", "first line\n\n", "前言\r\n\r\n" }) {
+            string source = prefix + $"[label](https://example.invalid/{word}) {word}  end";
+            var document = MarkdownView.Render(source, 14);
+            var tail = (Run)((Paragraph)document.Blocks.LastBlock!).Inlines.LastInline!;
+            for (int i = 1; i <= tail.Text.Length; i++) {
+                var caret = tail.ContentStart.GetPositionAtOffset(i)!;
+                int offset = MarkdownView.SourceOffset(source, document.ContentStart, caret);
+                Expect(offset == source.Length - tail.Text.Length + i, $"caret {i} of {source} mapped to {offset}");
+            }
+            var visible = new TextRange(document.ContentStart, document.ContentEnd).Text;
+            for (int i = 0; i <= visible.Length; i++)
+                Expect((uint)MarkdownView.SourceOffset(source, visible[..i]) <= source.Length, $"offset out of bounds at {i}");
         }
     }
 

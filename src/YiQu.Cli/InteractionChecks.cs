@@ -75,10 +75,12 @@ internal static class InteractionChecks
             await Task.Delay(50);
             Check(preview.IsVisible && !input.IsVisible && new System.Windows.Documents.TextRange(preview.Document.ContentStart, preview.Document.ContentEnd).Text.Contains("betagamma"),
                 "leaving the editor renders the edited source again");
+            int afterLink = input.Text.LastIndexOf("ere", StringComparison.Ordinal);
+            Check(window.EditSourceAt(PointAt("ere")) && input.CaretIndex == afterLink,
+                "clicking inside a word after a link skips the hidden URL");
         } finally { window.Close(); }
     }
 
-    // A shortcut conflict reported at startup must stay visible while the OCR model loads, and the settings page marks it.
     static async Task CheckLoadedStyles()
     {
         foreach (bool dark in new[] { false, true }) {
@@ -115,6 +117,7 @@ internal static class InteractionChecks
         Check(true, "light and dark templates survive first load, bounds changes and hidden-to-visible progress");
     }
 
+    // A shortcut conflict remains visible while the OCR model loads.
     static async Task CheckShortcutConflicts()
     {
         var settings = new AppSettings { SaveHistory = false, Ocr = new() { Provider = "rapidocr", LocalPythonPath = @"C:\YiQu-test-missing\python.exe" } };

@@ -49,6 +49,14 @@ public static class MarkdownView
     /// Maps a point in the rendered text back to the Markdown source by matching the visible characters
     /// in order; markup that is not rendered is skipped. Approximate where the source is ambiguous.
     /// </summary>
+    internal static int SourceOffset(string markdown, TextPointer start, TextPointer position)
+    {
+        if (position.Parent is Run { Tag: Markdig.Helpers.StringSlice literal } run &&
+            string.Equals(literal.Text, markdown, StringComparison.Ordinal))
+            return literal.Start + run.ContentStart.GetOffsetToPosition(position);
+        return SourceOffset(markdown, new TextRange(start, position).Text);
+    }
+
     public static int SourceOffset(string markdown, string renderedPrefix)
     {
         int offset = 0;
@@ -208,7 +216,7 @@ public static class MarkdownView
     static Inline? RenderInline(Markdig.Syntax.Inlines.Inline inline)
     {
         switch (inline) {
-            case LiteralInline literal: return new Run(literal.Content.ToString());
+            case LiteralInline literal: return new Run(literal.Content.ToString()) { Tag = literal.Content };
             case CodeInline code: {
                 var run = new Run(code.Content) { FontFamily = Mono };
                 run.SetResourceReference(TextElement.BackgroundProperty, "SurfaceAlt");

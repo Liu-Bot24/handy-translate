@@ -79,6 +79,42 @@ internal static class InteractionChecks
     }
 
     // A shortcut conflict reported at startup must stay visible while the OCR model loads, and the settings page marks it.
+    static async Task CheckLoadedStyles()
+    {
+        foreach (bool dark in new[] { false, true }) {
+            Theme.Initialize(dark);
+            var progress = new ProgressBar { Visibility = Visibility.Collapsed, IsIndeterminate = true };
+            var button = new Button().Styled("DangerButton");
+            var pageText = new TextBlock { Text = "tab body" };
+            var tab = new TabItem { Header = "tab", Content = pageText };
+            var tabs = new TabControl { Items = { tab } };
+            var panel = new StackPanel { Children = { progress, button, tabs } };
+            var host = new Window { Content = panel, Width = 240, Height = 160, ShowActivated = false,
+                ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -4000, Top = 0 };
+            try {
+                Theme.Attach(host);
+                host.Show();
+                await host.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                if (button.Foreground is not System.Windows.Media.SolidColorBrush ||
+                    host.FindResource("ScrollThumb") is not System.Windows.Media.SolidColorBrush ||
+                    host.FindResource("ScrollThumbStyle") is not Style || pageText.FontWeight != FontWeights.Normal)
+                    throw new Exception("Palette, scroll thumb or tab content style failed");
+                foreach (var radius in new[] { 0.0, 4.0, 12.0 }) {
+                    Ui.SetCornerRadius(button, new CornerRadius(radius));
+                    button.UpdateLayout();
+                    if (((Border)button.Template.FindName("Bd", button)).CornerRadius != new CornerRadius(radius))
+                        throw new Exception("Attached corner radius did not reach the button template");
+                }
+                progress.Visibility = Visibility.Visible;
+                await host.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                if (progress.Template.FindName("Glow", progress) is not System.Windows.Shapes.Rectangle { IsLoaded: true })
+                    throw new Exception("Progress template did not load after becoming visible");
+            } finally { host.Close(); }
+        }
+        Theme.Initialize(false);
+        Check(true, "light and dark templates survive first load, bounds changes and hidden-to-visible progress");
+    }
+
     static async Task CheckShortcutConflicts()
     {
         var settings = new AppSettings { SaveHistory = false, Ocr = new() { Provider = "rapidocr", LocalPythonPath = @"C:\YiQu-test-missing\python.exe" } };
@@ -89,6 +125,20 @@ internal static class InteractionChecks
         await warmup;
         Check(status.Text.StartsWith("快捷键已被其他程序占用：Alt+Q；OCR 模型加载失败"), "OCR loading keeps the shortcut conflict message visible");
         window.Close();
+        var keys = HotkeyManager.All.ToArray();
+        for (int mask = 0; mask < 1 << keys.Length; mask++) {
+            var unavailable = keys.Where((_, i) => (mask & (1 << i)) != 0).ToArray();
+            var combination = new SettingsWindow(new AppSettings(), unavailable);
+            var markedRows = Find<TextBlock>(combination).Where(t => t.Text == "被占用")
+                .Select(t => ((Grid)t.Parent).Children.Cast<UIElement>().Single(child =>
+                    Grid.GetRow(child) == Grid.GetRow(t) && Grid.GetColumn(child) == 2))
+                .Select(kbd => Find<TextBlock>(kbd).Single().Text).ToHashSet();
+            foreach (var key in keys)
+                if (markedRows.Contains(HotkeyManager.Label(key)) != unavailable.Contains(key))
+                    throw new Exception($"Wrong shortcut mark for {key}, mask {mask}");
+            combination.Close();
+        }
+        Check(true, "every subset of unavailable shortcuts marks exactly those rows");
         var marked = new SettingsWindow(new AppSettings(), new[] { Hotkey.Selection });
         Check(Find<TextBlock>(marked).Count(t => t.Text == "被占用") == 1, "settings mark the shortcut held by another program");
         Check(!Find<TextBlock>(new SettingsWindow(new AppSettings())).Any(t => t.Text == "被占用"), "no conflict mark when every shortcut is registered");
@@ -161,6 +211,9 @@ internal static class InteractionChecks
             new() { Name = "本地测试", Endpoint = $"http://127.0.0.1:{port}/v1/chat/completions", Model = "fixture" }
         }, Ocr = new() { Provider = "windows", Language = "en-US" } };
         var window = new MainWindow(settings, desktopIntegration: false);
+        var titleActions = Field<StackPanel>(window, "TitleActions").Children.Cast<Control>().ToArray();
+        Check(titleActions.Length > 0 && titleActions.All(control => !control.Focusable),
+            "title actions stay outside keyboard focus navigation");
         var input = Field<TextBox>(window, "input");
         var cards = Field<StackPanel>(window, "cards");
         var clear = Field<Button>(window, "clear");
@@ -247,6 +300,7 @@ internal static class InteractionChecks
         Click(clear);
         Check(input.Visibility == Visibility.Visible && sourceView.Visibility == Visibility.Collapsed, "empty source shows the editor");
         sourceToggle.IsChecked = false; sourceToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        await CheckLoadedStyles();
         await CheckSourceEditing();
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();

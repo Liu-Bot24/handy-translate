@@ -30,7 +30,7 @@ public static class RapidOcrRuntime
         client.DefaultRequestHeaders.UserAgent.ParseAdd("YiQu/1.0");
         return client;
     }
-    public static string Root => Path.Combine(SettingsStore.DirectoryPath, "ocr");
+    public static string Root => Path.Combine(SettingsStore.DataDirectory, "ocr");
     /// <summary>True for a python.exe inside the downloaded component folder (any version of it).</summary>
     public static bool IsBundledPath(string path)
     {

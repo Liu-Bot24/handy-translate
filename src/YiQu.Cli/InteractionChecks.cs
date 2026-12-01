@@ -29,7 +29,7 @@ internal static class InteractionChecks
         while (!predicate()) await Task.Delay(30, timeout.Token);
     }
     static Dictionary<string,string> UserDataHashes() => new[] { "settings.json", "history.json" }
-        .ToDictionary(n => n, n => { var p = Path.Combine(SettingsStore.DirectoryPath, n); return File.Exists(p) ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))) : "absent"; });
+        .ToDictionary(n => n, n => { var p = Path.Combine(SettingsStore.DataDirectory, n); return File.Exists(p) ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))) : "absent"; });
 
     public static int Run()
     {

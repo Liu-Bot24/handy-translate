@@ -32,8 +32,9 @@ public static class Secrets
 /// <summary>Settings in %LOCALAPPDATA%\YiQu\settings.json, written atomically.</summary>
 public static class SettingsStore
 {
-    public static string DirectoryPath { get; internal set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YiQu");
-    public static string FilePath => Path.Combine(DirectoryPath, "settings.json");
+    public static readonly string DirectoryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YiQu");
+    internal static string DataDirectory { get; set; } = DirectoryPath;
+    public static string FilePath => Path.Combine(DataDirectory, "settings.json");
     internal static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     static readonly string[] OcrProviders = { "windows", "rapidocr", "tesseract", "vision" };
 
@@ -88,7 +89,7 @@ public static class HistoryStore
     const int Limit = 300;
     /// <summary>For tests: keeps the checks away from the user's history.</summary>
     internal static string? PathOverride { get; set; }
-    static string FilePath => PathOverride ?? Path.Combine(SettingsStore.DirectoryPath, "history.json");
+    static string FilePath => PathOverride ?? Path.Combine(SettingsStore.DataDirectory, "history.json");
     /// <summary>Raised on the calling thread after a translation is added.</summary>
     public static event Action? Added;
 

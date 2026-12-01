@@ -28,14 +28,14 @@ internal static class Cli
     static int WithTestData(Func<int> run)
     {
         var fixture = System.IO.Directory.CreateTempSubdirectory("YiQu-check-");
-        var original = YiQu.SettingsStore.DirectoryPath;
+        var original = YiQu.SettingsStore.DataDirectory;
         try {
-            YiQu.SettingsStore.DirectoryPath = fixture.FullName;
+            YiQu.SettingsStore.DataDirectory = fixture.FullName;
             YiQu.SettingsStore.Save(new YiQu.AppSettings());
             System.IO.File.WriteAllText(System.IO.Path.Combine(fixture.FullName, "history.json"), "[]");
             return run();
         } finally {
-            YiQu.SettingsStore.DirectoryPath = original;
+            YiQu.SettingsStore.DataDirectory = original;
             fixture.Delete(recursive: true);
         }
     }

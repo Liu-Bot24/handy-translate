@@ -3,8 +3,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -234,24 +232,8 @@ internal static class InteractionChecks
         IDataObject clipboard = new DataObject(DataFormats.UnicodeText, "Clipboard translation fixture");
         window.ReadClipboard = () => clipboard;
 
-        async Task<string> Respond()
-        {
-            using var client = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(15));
-            using var stream = client.GetStream();
-            var header = new List<byte>(); var one = new byte[1];
-            while (header.Count < 65536) {
-                if (await stream.ReadAsync(one) == 0) throw new IOException("Incomplete request");
-                header.Add(one[0]);
-                if (header.Count >= 4 && Encoding.ASCII.GetString(header.TakeLast(4).ToArray()) == "\r\n\r\n") break;
-            }
-            int size = int.Parse(Encoding.ASCII.GetString(header.ToArray()).Split("\r\n").Single(x => x.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)).Split(':')[1]);
-            var body = new byte[size]; await stream.ReadExactlyAsync(body);
-            using var json = JsonDocument.Parse(body);
-            string source = json.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
-            var result = Encoding.UTF8.GetBytes("{\"choices\":[{\"message\":{\"content\":\"本地测试译文\"}}]}");
-            await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {result.Length}\r\nConnection: close\r\n\r\n"));
-            await stream.WriteAsync(result); return source;
-        }
+        async Task<string> Respond() => (await LoopbackChat.RespondAsync(listener, "\"本地测试译文\""))
+            .GetProperty("messages")[1].GetProperty("content").GetString()!;
         var request = Respond(); Click(clipboardButton);
         Check(!clear.IsEnabled, "clear disabled while translation is pending");
         Call(window, "ClearPanel");

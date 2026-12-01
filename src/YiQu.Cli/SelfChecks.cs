@@ -1,7 +1,6 @@
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Text.Json;
 using YiQu;
 
@@ -90,23 +89,7 @@ internal static class SelfChecks
 
         var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
         string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";
-        // Answers one request with the given chat completion content after letting the caller inspect the request.
-        Task Serve(string content, Action<JsonElement> inspect) => Task.Run(async () => {
-            using var client = await listener.AcceptTcpClientAsync();
-            await using var stream = client.GetStream();
-            var header = new List<byte>(); var one = new byte[1];
-            while (header.Count < 65536) {
-                if (await stream.ReadAsync(one) == 0) throw new Exception("early EOF");
-                header.Add(one[0]);
-                if (header.Count >= 4 && Encoding.ASCII.GetString(header.TakeLast(4).ToArray()) == "\r\n\r\n") break;
-            }
-            var length = int.Parse(Encoding.ASCII.GetString(header.ToArray()).Split("\r\n").First(x => x.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)).Split(':')[1]);
-            var body = new byte[length]; await stream.ReadExactlyAsync(body);
-            using (var request = JsonDocument.Parse(body)) inspect(request.RootElement);
-            var response = Encoding.UTF8.GetBytes("{\"choices\":[{\"message\":{\"content\":" + content + "}}]}");
-            await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {response.Length}\r\nConnection: close\r\n\r\n"));
-            await stream.WriteAsync(response);
-        });
+        async Task Serve(string content, Action<JsonElement> inspect) => inspect(await LoopbackChat.RespondAsync(listener, content));
         try {
             var server = Serve("\"你好\"", request => {
                 var messages = request.GetProperty("messages");

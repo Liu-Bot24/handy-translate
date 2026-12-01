@@ -51,7 +51,7 @@ public static class Secrets
 /// <summary>Settings in %LOCALAPPDATA%\YiQu\settings.json, written atomically.</summary>
 public static class SettingsStore
 {
-    public static readonly string DirectoryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YiQu");
+    public static string DirectoryPath { get; internal set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YiQu");
     public static string FilePath => Path.Combine(DirectoryPath, "settings.json");
     internal static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     static readonly string[] OcrProviders = { "windows", "rapidocr", "tesseract", "vision" };

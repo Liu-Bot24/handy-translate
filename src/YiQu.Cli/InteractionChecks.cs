@@ -160,7 +160,7 @@ internal static class InteractionChecks
         var settings = new AppSettings { SaveHistory = false, Services = new() {
             new() { Name = "本地测试", Endpoint = $"http://127.0.0.1:{port}/v1/chat/completions", Model = "fixture" }
         }, Ocr = new() { Provider = "windows", Language = "en-US" } };
-        var window = new MainWindow(settings);
+        var window = new MainWindow(settings, desktopIntegration: false);
         var input = Field<TextBox>(window, "input");
         var cards = Field<StackPanel>(window, "cards");
         var clear = Field<Button>(window, "clear");

@@ -13,7 +13,7 @@ using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 using WinOcr = Windows.Media.Ocr.OcrEngine;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 public static class OcrEngine
 {
@@ -147,7 +147,7 @@ public static class OcrEngine
         try
         {
             active = await EnsureWorkerAsync(settings.LocalPythonPath, token).ConfigureAwait(false);
-            path = Path.Combine(Path.GetTempPath(), "YiQu-" + Guid.NewGuid().ToString("N") + ".png");
+            path = Path.Combine(Path.GetTempPath(), "HandyTranslate-" + Guid.NewGuid().ToString("N") + ".png");
             await File.WriteAllBytesAsync(path, png, token).ConfigureAwait(false);
             var request = JsonSerializer.Serialize(new { image = path });
             await active.Process.StandardInput.WriteLineAsync(request.AsMemory(), token).ConfigureAwait(false);
@@ -284,7 +284,7 @@ public static class OcrEngine
     private static async Task<OcrResult> TesseractAsync(byte[] png, OcrSettings settings, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(settings.TesseractPath)) throw new InvalidOperationException("未设置 Tesseract 路径");
-        var path = Path.Combine(Path.GetTempPath(), "YiQu-" + Guid.NewGuid().ToString("N") + ".png");
+        var path = Path.Combine(Path.GetTempPath(), "HandyTranslate-" + Guid.NewGuid().ToString("N") + ".png");
         try
         {
             await File.WriteAllBytesAsync(path, png, token);

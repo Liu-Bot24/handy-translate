@@ -9,7 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 public sealed record RuntimeProgress(string Message, double? Percent = null);
 
@@ -27,7 +27,7 @@ public static class RapidOcrRuntime
     {
         var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         // The official model CDN rejects requests with an empty User-Agent.
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("YiQu/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("HandyTranslate/1.0");
         return client;
     }
     public static string Root => Path.Combine(SettingsStore.DataDirectory, "ocr");
@@ -40,7 +40,7 @@ public static class RapidOcrRuntime
     public static long DownloadBytes { get { long size = 0; foreach (var f in Bundle.Files) size += f.Size; return size; } }
     static Manifest LoadManifest()
     {
-        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("YiQu.rapidocr-runtime.json")!;
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("HandyTranslate.rapidocr-runtime.json")!;
         return JsonSerializer.Deserialize<Manifest>(stream, Json)!;
     }
     public static string? InstalledPython(string? root = null)

@@ -1,4 +1,4 @@
-# 随手译
+# 随手译 · Handy Translate
 
 随手译（原名“译取”）是一款 Windows 桌面翻译工具。选中文字、截一张图，或复制一段内容，按下快捷键就能看到译文，不用切换窗口，也不用复制粘贴。
 
@@ -28,7 +28,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Liu-Bot24/YiQuTranslate-AI/releases) 下载 `YiQu-Setup-<版本>.exe` 并运行。安装无需管理员权限，也不需要单独安装 .NET。
+1. 从 [Releases](https://github.com/Liu-Bot24/handy-translate/releases) 下载 `HandyTranslate-Setup-<版本>.exe` 并运行。安装无需管理员权限，也不需要单独安装 .NET。
 2. 安装后即可使用：文字翻译和图片识别、翻译默认使用哔哩哔哩 [Index-Translate](https://github.com/bilibili/Index-Translate) 的免费公开接口，无需 API Key。免费接口可能限流，繁忙时请稍后再试。
 3. 如需其他模型，在“设置 → 翻译服务”中填写接口地址、模型名称和 API Key。点“读取模型”可从接口返回的列表中选择模型。可以添加多个服务；同一接口要换模型对照时，用“复制服务”只改模型即可。
 4. 图片默认由视觉模型处理，可在“设置 → 图片识别”中换成其他支持图片输入的模型，或改用本机识别：Windows OCR 无需下载；识别效果更好的 RapidOCR 可一键下载（约 128 MB），下载完成后保存设置即可。
@@ -38,7 +38,7 @@
 ## 隐私
 
 - API Key 使用 Windows 账户加密，只保存在本机。
-- 设置、历史和 OCR 组件保存在 `%LOCALAPPDATA%\YiQu`。升级或卸载时会保留这些数据，安装包中也不包含任何个人数据。
+- 设置、历史和 OCR 组件保存在 `%LOCALAPPDATA%\HandyTranslate`。升级或卸载时会保留这些数据，安装包中也不包含任何个人数据。从“译取”升级时，原来 `%LOCALAPPDATA%\YiQu` 中的数据会在首次启动时自动迁移过来。
 - 待翻译的文本只发送到设置中启用的翻译服务，默认是哔哩哔哩 Index-Translate 公开接口（index-translate.bilibili.com）。图片选择视觉模型时发送到对应服务（默认同上）；改用 Windows OCR、RapidOCR 或 Tesseract 后在本机识别，图片不会上传。
 
 ## 从源码构建

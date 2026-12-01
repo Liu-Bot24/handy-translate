@@ -10,7 +10,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 /// <summary>
 /// Light/dark palette (follows the Windows app theme) plus the control styles in Theme.xaml.
@@ -91,7 +91,7 @@ public static class Theme
     public static void Attach(ResourceDictionary resources)
     {
         if (palette.Count == 0) Initialize();
-        styles ??=(ResourceDictionary)Application.LoadComponent(new Uri("/YiQu;component/Theme.xaml", UriKind.Relative));
+        styles ??=(ResourceDictionary)Application.LoadComponent(new Uri("/HandyTranslate;component/Theme.xaml", UriKind.Relative));
         resources.MergedDictionaries.Add(palette);
         resources.MergedDictionaries.Add(styles);
     }
@@ -160,7 +160,7 @@ public static class Theme
         grid.Children.Add(under); grid.Children.Add(card);
         return grid;
     }
-    /// <summary>Gradient app mark drawn as vectors, matching Assets/YiQu.ico.</summary>
+    /// <summary>Gradient app mark drawn as vectors, matching Assets/HandyTranslate.ico.</summary>
     public static Border Mark(double size)
     {
         var gradient = new LinearGradientBrush(Color.FromRgb(0x6A, 0x8B, 0xFF), Color.FromRgb(0x3A, 0x52, 0xE0), new Point(0.2, 0), new Point(0.8, 1)); gradient.Freeze();
@@ -177,7 +177,7 @@ public static class Theme
         return decoder.Frames[0];
     }
     public static Stream IconStream() =>
-        Assembly.GetExecutingAssembly().GetManifestResourceStream("YiQu.ico") ?? throw new InvalidOperationException("缺少内置图标资源");
+        Assembly.GetExecutingAssembly().GetManifestResourceStream("HandyTranslate.ico") ?? throw new InvalidOperationException("缺少内置图标资源");
 
     // Segoe Fluent Icons / MDL2 code points.
     public const string IconPin = "", IconPinned = "", IconHistory = "", IconSettings = "",

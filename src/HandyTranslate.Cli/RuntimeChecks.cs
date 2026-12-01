@@ -2,7 +2,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
-using YiQu;
+using HandyTranslate;
 
 // Checks the RapidOCR component installer: hash and archive safety, cancellation, real download,
 // verification, reuse, and recognition through the app's worker. Downloads about 128 MB on first run.
@@ -21,7 +21,7 @@ internal static class RuntimeChecks
 
     static async Task Verify(string root, byte[] image)
     {
-        string test = Path.Combine(Path.GetTempPath(), "YiQu-runtime-test-" + Guid.NewGuid().ToString("N"));
+        string test = Path.Combine(Path.GetTempPath(), "HandyTranslate-runtime-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(test);
         var data = Encoding.UTF8.GetBytes("runtime checksum fixture");
         string file = Path.Combine(test, "hash.bin"); await File.WriteAllBytesAsync(file, data);

@@ -8,7 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Windows.Media.SpeechSynthesis;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 /// <summary>
 /// Read-aloud. Text is synthesized off the UI thread into an in-memory WAV and played with winmm PlaySound.

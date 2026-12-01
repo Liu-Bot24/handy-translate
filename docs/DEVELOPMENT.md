@@ -8,15 +8,15 @@
 ## 构建
 
 ```powershell
-./scripts/build.ps1            # 生成 dist\YiQu.exe 和 dist\YiQu.Cli.exe（依赖 .NET 8 运行时）
-./scripts/build_installer.ps1  # 生成 release\YiQu-Setup-<版本>.exe（自带运行时）
+./scripts/build.ps1            # 生成 dist\HandyTranslate.exe 和 dist\HandyTranslate.Cli.exe（依赖 .NET 8 运行时）
+./scripts/build_installer.ps1  # 生成 release\HandyTranslate-Setup-<版本>.exe（自带运行时）
 ```
 
-版本号取自 `src/YiQu/YiQu.csproj` 中的 `<Version>`。
+版本号取自 `src/HandyTranslate/HandyTranslate.csproj` 中的 `<Version>`。
 
 ## 检查
 
-`YiQu.Cli.exe` 用于开发检查，不会读取剪贴板，也不会修改已保存的设置和历史：
+`HandyTranslate.Cli.exe` 用于开发检查，不会读取剪贴板，也不会修改已保存的设置和历史：
 
 | 参数 | 内容 |
 | --- | --- |
@@ -29,14 +29,14 @@
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/YiQu/MainWindow.cs` | 主窗口：输入、结果卡片、快捷键与托盘 |
-| `src/YiQu/SettingsWindow.cs`、`HistoryWindow.cs` | 设置、历史与收藏 |
-| `src/YiQu/ShellWindow.cs`、`Theme.cs`、`Theme.xaml` | 自绘标题栏、明暗配色、控件样式 |
-| `src/YiQu/Services.cs` | 设置与历史存储、API Key 加密、翻译请求 |
-| `src/YiQu/OcrEngine.cs`、`ocr_local.py` | 各 OCR 引擎；RapidOCR 以常驻 Python 进程运行 |
-| `src/YiQu/RapidOcrRuntime.cs`、`Assets/rapidocr-runtime.json` | RapidOCR 组件的下载清单（固定地址、大小与哈希）和安装 |
-| `src/YiQu/NativeDesktop.cs`、`CaptureOverlay.cs` | 全局快捷键、读取选中文字、框选截图 |
-| `src/YiQu/MarkdownView.cs`、`Speech.cs` | Markdown 渲染、朗读 |
-| `src/YiQu.Cli/` | 开发检查 |
+| `src/HandyTranslate/MainWindow.cs` | 主窗口：输入、结果卡片、快捷键与托盘 |
+| `src/HandyTranslate/SettingsWindow.cs`、`HistoryWindow.cs` | 设置、历史与收藏 |
+| `src/HandyTranslate/ShellWindow.cs`、`Theme.cs`、`Theme.xaml` | 自绘标题栏、明暗配色、控件样式 |
+| `src/HandyTranslate/Services.cs` | 设置与历史存储、API Key 加密、翻译请求 |
+| `src/HandyTranslate/OcrEngine.cs`、`ocr_local.py` | 各 OCR 引擎；RapidOCR 以常驻 Python 进程运行 |
+| `src/HandyTranslate/RapidOcrRuntime.cs`、`Assets/rapidocr-runtime.json` | RapidOCR 组件的下载清单（固定地址、大小与哈希）和安装 |
+| `src/HandyTranslate/NativeDesktop.cs`、`CaptureOverlay.cs` | 全局快捷键、读取选中文字、框选截图 |
+| `src/HandyTranslate/MarkdownView.cs`、`Speech.cs` | Markdown 渲染、朗读 |
+| `src/HandyTranslate.Cli/` | 开发检查 |
 | `installer/` | Inno Setup 脚本与简体中文界面文本 |
-| `scripts/make_icon.py` | 生成 `Assets/YiQu.ico` |
+| `scripts/make_icon.py` | 生成 `Assets/HandyTranslate.ico` |

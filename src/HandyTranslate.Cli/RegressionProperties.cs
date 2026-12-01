@@ -1,7 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows.Documents;
-using YiQu;
+using HandyTranslate;
 
 // Each generator describes the expected result from its inputs, independently of the product algorithm.
 internal static class RegressionProperties
@@ -22,8 +22,8 @@ internal static class RegressionProperties
         check(true, "settings migrate only shipped defaults and rejected saves preserve the last file");
         var client = (System.Net.Http.HttpClient)typeof(RapidOcrRuntime)
             .GetField("Client", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
-        check(client.DefaultRequestHeaders.UserAgent.Any(agent => agent.Product?.Name == "YiQu" &&
-            !string.IsNullOrEmpty(agent.Product.Version)), "component downloads identify YiQu to the model CDN");
+        check(client.DefaultRequestHeaders.UserAgent.Any(agent => agent.Product?.Name == "HandyTranslate" &&
+            !string.IsNullOrEmpty(agent.Product.Version)), "component downloads identify HandyTranslate to the model CDN");
         InstalledComponent();
         check(true, "the selected OCR component needs the matching pointer, executable and ready marker");
     }
@@ -147,7 +147,7 @@ internal static class RegressionProperties
 
     static void InstalledComponent()
     {
-        using var stream = typeof(RapidOcrRuntime).Assembly.GetManifestResourceStream("YiQu.rapidocr-runtime.json")!;
+        using var stream = typeof(RapidOcrRuntime).Assembly.GetManifestResourceStream("HandyTranslate.rapidocr-runtime.json")!;
         using var manifest = JsonDocument.Parse(stream);
         string id = manifest.RootElement.GetProperty("id").GetString()!, root = RapidOcrRuntime.Root;
         foreach (var version in new[] { "first", "replacement" }) {

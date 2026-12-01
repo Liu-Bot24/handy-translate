@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Forms = System.Windows.Forms;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 public sealed class CaptureOverlay : Forms.Form
 {

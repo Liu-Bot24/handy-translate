@@ -6,7 +6,7 @@ $root = Split-Path $PSScriptRoot -Parent
 # Uses a repository-local SDK in .tools\dotnet when present, otherwise the installed one.
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
 if (!(Test-Path $dotnet)) { $dotnet = 'dotnet' }
-foreach ($project in 'src\YiQu\YiQu.csproj', 'src\YiQu.Cli\YiQu.Cli.csproj') {
+foreach ($project in 'src\HandyTranslate\HandyTranslate.csproj', 'src\HandyTranslate.Cli\HandyTranslate.Cli.csproj') {
     & $dotnet publish (Join-Path $root $project) -c Release -r win-x64 --self-contained false -o (Join-Path $root 'dist')
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

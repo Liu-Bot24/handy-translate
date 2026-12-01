@@ -6,7 +6,7 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using YiQu;
+using HandyTranslate;
 
 /// <summary>
 /// Renders the real window content with sample data to PNG files, in light and dark themes.

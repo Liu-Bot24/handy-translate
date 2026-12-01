@@ -2,7 +2,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using YiQu;
+using HandyTranslate;
 
 // Fast checks of pure logic: clipboard policies, configuration validation, target language,
 // endpoint rules, DPAPI and one real HTTP round trip against a loopback server.
@@ -66,7 +66,7 @@ internal static class SelfChecks
         Check(Plain("**A correction to last round:** I said") == "A correction to last round: I said" && Plain("2 * 3 * 4") == "2 * 3 * 4"
             && Plain("** 不加粗 **") == "** 不加粗 **" && Plain("等待 10~20 秒") == "等待 10~20 秒", "English emphasis and literal asterisks unchanged");
 
-        string historyFile = Path.Combine(Path.GetTempPath(), "YiQu-history-test-" + Guid.NewGuid().ToString("N") + ".json");
+        string historyFile = Path.Combine(Path.GetTempPath(), "HandyTranslate-history-test-" + Guid.NewGuid().ToString("N") + ".json");
         HistoryStore.PathOverride = historyFile;
         try {
             HistoryStore.Add(new HistoryEntry { Source = "first" });
@@ -159,6 +159,20 @@ internal static class SelfChecks
         Check(failed.Count == 1 && failed[0].Error == "接口地址需使用 HTTPS（本机服务可用 HTTP）" && failed[0].ElapsedMs != null, "an invalid endpoint fails without network, with its duration");
         Check(ChatApi.Failure(System.Net.HttpStatusCode.Unauthorized).Contains("API Key") && ChatApi.Failure((System.Net.HttpStatusCode)429).Contains("过于频繁")
             && ChatApi.Failure(System.Net.HttpStatusCode.GatewayTimeout).Contains("暂时不可用"), "keyless services that need a key, rate limits and gateway timeouts are explained");
+
+        var moveRoot = Directory.CreateTempSubdirectory("HandyTranslate-move-");
+        try {
+            string legacy = Path.Combine(moveRoot.FullName, "YiQu"), target = Path.Combine(moveRoot.FullName, "HandyTranslate");
+            Directory.CreateDirectory(Path.Combine(legacy, "ocr")); File.WriteAllText(Path.Combine(legacy, "settings.json"), "{}");
+            string locked;
+            using (File.Open(Path.Combine(legacy, "ocr", "python.exe"), FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                locked = SettingsStore.MoveLegacyData(legacy, target);
+            Check(locked == legacy && Directory.Exists(legacy) && !Directory.Exists(target), "a legacy folder in use stays in use until a later start");
+            Check(SettingsStore.MoveLegacyData(legacy, target) == target && File.Exists(Path.Combine(target, "settings.json")) && File.Exists(Path.Combine(target, "ocr", "python.exe"))
+                && !Directory.Exists(legacy), "the legacy data folder moves to the new folder with its contents");
+            Directory.CreateDirectory(legacy);
+            Check(SettingsStore.MoveLegacyData(legacy, target) == target && Directory.Exists(legacy), "an existing new folder is never replaced by the legacy one");
+        } finally { moveRoot.Delete(recursive: true); }
 
         var fresh = new AppSettings();
         Check(fresh.Services is [{ Name: BuiltinService.Name, Endpoint: BuiltinService.Endpoint, Model: BuiltinService.TextModel, ProtectedApiKey: "" }]

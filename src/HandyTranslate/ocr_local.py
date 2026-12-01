@@ -1,4 +1,4 @@
-"""RapidOCR worker for YiQu (PP-OCRv5 mobile, local only).
+"""RapidOCR worker for HandyTranslate (PP-OCRv5 mobile, local only).
 
 --prepare  load the models and check a blank image, then print {"ready": true}
 --serve    print {"ready": true}, then answer one JSON line per request: {"image": "<png path>"}

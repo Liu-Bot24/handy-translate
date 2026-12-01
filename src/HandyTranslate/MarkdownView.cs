@@ -21,7 +21,7 @@ using Table = System.Windows.Documents.Table;
 using TableCell = System.Windows.Documents.TableCell;
 using TableRow = System.Windows.Documents.TableRow;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 /// <summary>Renders Markdown (parsed by Markdig) into a themed FlowDocument for read-only display.</summary>
 public static class MarkdownView

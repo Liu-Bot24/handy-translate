@@ -6,7 +6,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 /// <summary>
 /// Window with the themed custom title bar. Native resize, snap, Alt+Space and caption double-click

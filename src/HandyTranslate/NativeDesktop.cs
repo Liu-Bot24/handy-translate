@@ -8,7 +8,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Interop;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 public enum Hotkey { Selection = 1, Capture, Input, CaptureOcr, Clipboard }
 

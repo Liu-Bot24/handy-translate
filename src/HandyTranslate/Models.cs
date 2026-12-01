@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 public sealed class TranslationService
 {
@@ -18,7 +18,7 @@ public sealed class TranslationService
     public string SystemPrompt { get; set; } = DefaultPrompt;
 }
 
-/// <summary>The name users see. Program files, the data folder and the installer id keep "YiQu" so upgrades find them.</summary>
+/// <summary>The name users see. Program files and folders use the English name, Handy Translate (HandyTranslate).</summary>
 public static class AppInfo
 {
     public const string Name = "随手译"; // Named 译取 up to 1.0.3.

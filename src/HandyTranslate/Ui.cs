@@ -1,6 +1,6 @@
 using System.Windows;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 /// <summary>Attached properties read by the control templates in Theme.xaml.</summary>
 public static class Ui

@@ -10,7 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 /// <summary>Encrypts API keys with Windows DPAPI for the current user.</summary>
 public static class Secrets
@@ -29,11 +29,27 @@ public static class Secrets
     }
 }
 
-/// <summary>Settings in %LOCALAPPDATA%\YiQu\settings.json, written atomically.</summary>
+/// <summary>Settings in %LOCALAPPDATA%\HandyTranslate\settings.json, written atomically.</summary>
 public static class SettingsStore
 {
-    public static readonly string DirectoryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YiQu");
+    public static readonly string DirectoryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HandyTranslate");
+    /// <summary>Where the app kept its data up to 1.0.3, when it was named 译取 (YiQu).</summary>
+    internal static readonly string LegacyDirectoryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YiQu");
     internal static string DataDirectory { get; set; } = DirectoryPath;
+
+    /// <summary>Called once by the app at startup (never by checks) to carry 译取's data over to the new folder.</summary>
+    public static void MoveLegacyData() => DataDirectory = MoveLegacyData(LegacyDirectoryPath, DirectoryPath);
+
+    /// <summary>
+    /// Moves <paramref name="legacy"/> to <paramref name="target"/> when only the legacy folder exists and returns the folder
+    /// to use. If the move fails (a file in use, for example), the legacy folder stays in use and the move is retried next start.
+    /// </summary>
+    internal static string MoveLegacyData(string legacy, string target)
+    {
+        if (Directory.Exists(target) || !Directory.Exists(legacy)) return target;
+        try { Directory.Move(legacy, target); return target; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return legacy; }
+    }
     public static string FilePath => Path.Combine(DataDirectory, "settings.json");
     internal static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     static readonly string[] OcrProviders = { "windows", "rapidocr", "tesseract", "vision" };

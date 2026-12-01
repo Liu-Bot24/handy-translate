@@ -8,7 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 public sealed class SettingsWindow : ShellWindow
 {

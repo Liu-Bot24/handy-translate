@@ -7,7 +7,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using YiQu;
+using HandyTranslate;
 
 // Exercises actual WPF click handlers with in-memory clipboard data, a loopback service,
 // and real speech synthesis played silently. Never reads clipboard contents, saves history or settings.
@@ -119,7 +119,7 @@ internal static class InteractionChecks
     // A shortcut conflict remains visible while the OCR model loads.
     static async Task CheckShortcutConflicts()
     {
-        var settings = new AppSettings { SaveHistory = false, Ocr = new() { Provider = "rapidocr", LocalPythonPath = @"C:\YiQu-test-missing\python.exe" } };
+        var settings = new AppSettings { SaveHistory = false, Ocr = new() { Provider = "rapidocr", LocalPythonPath = @"C:\HandyTranslate-test-missing\python.exe" } };
         var window = new MainWindow(settings, desktopIntegration: false);
         var status = Field<TextBlock>(window, "status");
         window.SetVerificationContent("", new List<TranslationResult>(), "快捷键已被其他程序占用：Alt+Q");
@@ -150,7 +150,7 @@ internal static class InteractionChecks
     // Uses a temporary history file, never the user's.
     static async Task CheckHistoryWhileBusy()
     {
-        string file = Path.Combine(Path.GetTempPath(), "YiQu-history-test-" + Guid.NewGuid().ToString("N") + ".json");
+        string file = Path.Combine(Path.GetTempPath(), "HandyTranslate-history-test-" + Guid.NewGuid().ToString("N") + ".json");
         HistoryStore.PathOverride = file;
         var window = new MainWindow(new AppSettings { SaveHistory = false }, desktopIntegration: false) { Left = -4000, Top = 0 };
         try {
@@ -353,7 +353,7 @@ internal static class InteractionChecks
         request = Respond(); Click(clipboardButton);
         Check((await request).Contains("Windows OCR", StringComparison.OrdinalIgnoreCase), "clipboard image is recognized then translated");
         await Until(() => !Field<bool>(window, "busy"));
-        string targetFile = Path.Combine(Path.GetTempPath(), "YiQu-target-" + Guid.NewGuid().ToString("N") + ".json");
+        string targetFile = Path.Combine(Path.GetTempPath(), "HandyTranslate-target-" + Guid.NewGuid().ToString("N") + ".json");
         var previousPath = HistoryStore.PathOverride;
         var targetBox = Field<ComboBox>(window, "target");
         var originalTarget = targetBox.SelectedItem;

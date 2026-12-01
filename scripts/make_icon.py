@@ -1,4 +1,4 @@
-"""Generate src/YiQu/Assets/YiQu.ico (rounded gradient tile with the 译 glyph).
+"""Generate src/HandyTranslate/Assets/HandyTranslate.ico (rounded gradient tile with the 译 glyph).
 
 Run with any Python that has Pillow: python scripts/make_icon.py
 Each size is drawn separately at 4x and downsampled so small sizes stay crisp.
@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "src" / "YiQu" / "Assets" / "YiQu.ico"
+OUT = ROOT / "src" / "HandyTranslate" / "Assets" / "HandyTranslate.ico"
 FONT = Path(r"C:\Windows\Fonts\msyhbd.ttc")
 TOP, BOTTOM = (0x6A, 0x8B, 0xFF), (0x3A, 0x52, 0xE0)
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]

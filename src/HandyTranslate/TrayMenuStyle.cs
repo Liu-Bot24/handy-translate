@@ -3,7 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using Forms = System.Windows.Forms;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 /// <summary>Flat, rounded tray menu matching the WPF palette (WinForms ContextMenuStrip).</summary>
 static class TrayMenuStyle

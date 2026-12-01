@@ -13,7 +13,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-namespace YiQu;
+namespace HandyTranslate;
 
 public sealed class MainWindow : ShellWindow
 {

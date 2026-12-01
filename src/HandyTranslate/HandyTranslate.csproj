@@ -5,20 +5,20 @@
     <UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <AssemblyName>YiQu</AssemblyName><RootNamespace>YiQu</RootNamespace>
+    <AssemblyName>HandyTranslate</AssemblyName><RootNamespace>HandyTranslate</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\YiQu.ico</ApplicationIcon>
-    <Version>1.0.3</Version><Product>随手译</Product><Company>YiQu</Company>
+    <ApplicationIcon>Assets\HandyTranslate.ico</ApplicationIcon>
+    <Version>1.0.3</Version><Product>随手译</Product><Company>HandyTranslate</Company>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Assets\YiQu.ico" LogicalName="YiQu.ico" />
-    <EmbeddedResource Include="Assets\rapidocr-runtime.json" LogicalName="YiQu.rapidocr-runtime.json" />
+    <EmbeddedResource Include="Assets\HandyTranslate.ico" LogicalName="HandyTranslate.ico" />
+    <EmbeddedResource Include="Assets\rapidocr-runtime.json" LogicalName="HandyTranslate.rapidocr-runtime.json" />
     <Content Include="ocr_local.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Markdig" Version="1.5.0" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="YiQu.Cli" />
+    <InternalsVisibleTo Include="HandyTranslate.Cli" />
   </ItemGroup>
 </Project>

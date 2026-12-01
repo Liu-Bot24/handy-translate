@@ -78,6 +78,63 @@ internal static class InteractionChecks
         } finally { window.Close(); }
         await Task.CompletedTask;
     }
+    static async Task CheckFailedRetry()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
+        string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";
+        string historyFile = Path.Combine(Path.GetTempPath(), "HandyTranslate-retry-" + Guid.NewGuid().ToString("N") + ".json");
+        var previousPath = HistoryStore.PathOverride; HistoryStore.PathOverride = historyFile;
+        var settings = new AppSettings { SaveHistory = true, Services = new() {
+            new() { Name = "甲", Endpoint = endpoint, Model = "ok" }, new() { Name = "乙", Endpoint = endpoint, Model = "fail" }
+        } };
+        var window = new MainWindow(settings, desktopIntegration: false);
+        window.SaveSettings = _ => { };
+        try {
+            var input = Field<TextBox>(window, "input");
+            var cards = Field<StackPanel>(window, "cards");
+            var status = Field<TextBlock>(window, "status");
+            var translate = Field<Button>(window, "translate");
+            (int, string, string) Answer(JsonElement request, bool secondFails) =>
+                request.GetProperty("model").GetString() == "ok" ? (200, "text/event-stream", LoopbackChat.Events("甲译文"))
+                : secondFails ? (504, "application/json", "{}") : (200, "text/event-stream", LoopbackChat.Events("乙译文"));
+            Border? FailedCard() => cards.Children.OfType<Border>().FirstOrDefault(b => Equals(b.ToolTip, "点击重试"));
+            void Press(UIElement target) => target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseDownEvent });
+
+            input.Text = "Retry me";
+            var first = new[] { LoopbackChat.RespondWithAsync(listener, r => Answer(r, true)), LoopbackChat.RespondWithAsync(listener, r => Answer(r, true)) };
+            Click(translate);
+            await Task.WhenAll(first); await Until(() => !Field<bool>(window, "busy"));
+            var failed = FailedCard();
+            int position = failed == null ? -1 : cards.Children.IndexOf(failed);
+            Check(failed != null && failed.Cursor == Cursors.Hand && status.Text == "1 个服务失败", "a failed translation offers a click to retry");
+            Check(HistoryStore.Load().Single().Results.Count(r => r.Error != null) == 1, "the run is saved with the failure");
+
+            var retry = LoopbackChat.RespondWithAsync(listener, r => Answer(r, false));
+            Press(Find<TextBlock>(failed!).First(t => t.Text.Contains("504")));
+            var request = await retry; await Until(() => !Field<bool>(window, "busy"));
+            Check(request.GetProperty("model").GetString() == "fail" && request.GetProperty("messages")[1].GetProperty("content").GetString() == "Retry me",
+                "clicking the failed card asks only that service again, with the same text");
+            Check(FailedCard() == null && cards.Children.Count == 2 && Find<TextBox>(cards.Children[position]).Any(t => t.Text == "乙译文") && status.Text == "",
+                "the answer replaces the failure in the same place");
+            var saved = HistoryStore.Load().Single();
+            Check(saved.Results.All(r => r.Error == null) && saved.Results.Select(r => r.Text).OrderBy(t => t).SequenceEqual(new[] { "乙译文", "甲译文" }.OrderBy(t => t)),
+                "the saved history entry gets the retried answer");
+
+            settings.Services[0].Model = "fail";
+            var second = new[] { LoopbackChat.RespondWithAsync(listener, r => Answer(r, true)), LoopbackChat.RespondWithAsync(listener, r => Answer(r, true)) };
+            Click(translate);
+            await Task.WhenAll(second); await Until(() => !Field<bool>(window, "busy"));
+            Check(status.Text == "2 个服务失败" && HistoryStore.Load().Count == 1, "a run where every service failed is not saved");
+            var stillFailing = LoopbackChat.RespondWithAsync(listener, r => (504, "application/json", "{}"));
+            Press(FailedCard()!);
+            await stillFailing; await Until(() => !Field<bool>(window, "busy"));
+            Check(cards.Children.OfType<Border>().Count(b => Equals(b.ToolTip, "点击重试")) == 2 && status.Text == "2 个服务失败", "a retry that fails again stays a failed card that can be retried");
+            Click(Find<Button>(FailedCard()!).Single(b => Equals(b.ToolTip, "关闭")));
+            Check(cards.Children.Count == 1 && status.Text == "1 个服务失败", "the close button removes a failed card");
+            Click(Find<Button>(FailedCard()!).Single(b => Equals(b.ToolTip, "关闭")));
+            Check(cards.Children.Count == 0 && status.Text == "" && Field<FrameworkElement>(window, "emptyState").Visibility == Visibility.Visible, "closing the last card returns to the empty view");
+        } finally { window.Close(); HistoryStore.PathOverride = previousPath; File.Delete(historyFile); }
+    }
     // Keyboard focus needs a real window, so this one is shown off-screen.
     static async Task CheckSourceEditing()
     {
@@ -462,6 +519,7 @@ internal static class InteractionChecks
         await CheckLoadedStyles();
         await CheckSourceEditing();
         await CheckResultFolding();
+        await CheckFailedRetry();
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();
         CheckHistoryView();

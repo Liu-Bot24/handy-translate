@@ -384,22 +384,91 @@ public sealed class MainWindow : ShellWindow
         }
         active = new CancellationTokenSource(); SetBusy(true); ClearCards();
         SetStatus("正在翻译…");
-        var results = new List<TranslationResult>();
+        var run = new TranslationRun(text, language, shown);
         try {
-            await TranslationEngine.TranslateAsync(text, language, services, result => Dispatcher.Invoke(() => { results.Add(result); AddCard(result); }), active.Token);
-            int failed = results.Count(r => r.Error != null);
-            SetStatus(active.IsCancellationRequested ? "已取消" : failed > 0 ? $"{failed} 个服务失败" : "");
-            if (settings.SaveHistory && results.Any(r => r.Error == null)) {
-                try { HistoryStore.Add(new HistoryEntry { Source = text, Target = shown, Results = results }); }
-                catch (Exception ex) { SetStatus("历史记录保存失败：" + ex.Message); }
-            }
+            await TranslationEngine.TranslateAsync(text, language, services, (service, result) => Dispatcher.Invoke(() => {
+                var item = new RunItem(run, service, result); run.Items.Add(item); item.Card = AddCard(result, item: item);
+            }), active.Token);
+            SetStatus(active.IsCancellationRequested ? "已取消" : FailureStatus(run));
+            if (settings.SaveHistory && run.Items.Any(i => i.Result.Error == null)) SaveRun(run);
         } catch (OperationCanceledException) { SetStatus("已取消"); }
           catch (Exception ex) { SetStatus("翻译失败：" + ex.Message); }
         finally { active.Dispose(); active = null; SetBusy(false); }
     }
+    /// <summary>One translation request and its results, kept so a failed service can be asked again.</summary>
+    sealed class TranslationRun(string text, string language, string shown)
+    {
+        public string Text { get; } = text;
+        public string Language { get; } = language;
+        public string Shown { get; } = shown;
+        public List<RunItem> Items { get; } = new();
+        /// <summary>The history entry this run was saved as, if any.</summary>
+        public HistoryEntry? Saved { get; set; }
+    }
+    sealed class RunItem(TranslationRun run, TranslationService service, TranslationResult result)
+    {
+        public TranslationRun Run { get; } = run;
+        public TranslationService Service { get; } = service;
+        public TranslationResult Result { get; set; } = result;
+        public FrameworkElement? Card { get; set; }
+        public bool Dismissed { get; set; }
+    }
+    static string FailureStatus(TranslationRun run)
+    {
+        int failed = run.Items.Count(i => i.Result.Error != null && !i.Dismissed);
+        return failed > 0 ? $"{failed} 个服务失败" : "";
+    }
+    void SaveRun(TranslationRun run)
+    {
+        var entry = new HistoryEntry { Source = run.Text, Target = run.Shown, Results = run.Items.Select(i => i.Result).ToList() };
+        try { HistoryStore.Add(entry); run.Saved = entry; }
+        catch (Exception ex) { SetStatus("历史记录保存失败：" + ex.Message); }
+    }
+    /// <summary>Asks the failed service again with the same text and target, and puts the answer where the failure was.</summary>
+    async Task RetryAsync(RunItem item)
+    {
+        if (busy || item.Card == null) return;
+        var run = item.Run;
+        var failedCard = item.Card;
+        active = new CancellationTokenSource(); SetBusy(true);
+        failedCard.Opacity = 0.55; failedCard.IsHitTestVisible = false;
+        SetStatus($"正在重试 {item.Service.Name}…");
+        TranslationResult? result = null;
+        try {
+            await TranslationEngine.TranslateAsync(run.Text, run.Language, new[] { item.Service }, (_, r) => result = r, active.Token);
+        } catch (OperationCanceledException) { }
+          catch (Exception ex) { result = new(item.Service.Name, "", ex.Message); }
+        finally { active.Dispose(); active = null; SetBusy(false); }
+        if (result == null || !cards.Children.Contains(failedCard)) {
+            failedCard.Opacity = 1; failedCard.IsHitTestVisible = true; SetStatus("已取消"); return;
+        }
+        int index = run.Items.IndexOf(item);
+        item.Result = result;
+        int position = cards.Children.IndexOf(failedCard);
+        cards.Children.Remove(failedCard);
+        item.Card = AddCard(result, item: item, position: position);
+        SetStatus(FailureStatus(run));
+        if (result.Error != null || !settings.SaveHistory) return;
+        if (run.Saved == null) { SaveRun(run); return; }
+        try {
+            var saved = run.Saved;
+            HistoryStore.Update(items => {
+                var entry = items.FirstOrDefault(e => HistoryStore.Same(e, saved));
+                if (entry != null && index < entry.Results.Count) entry.Results[index] = result;
+            });
+        } catch (Exception ex) { SetStatus("历史记录保存失败：" + ex.Message); }
+    }
+    void Dismiss(FrameworkElement card, RunItem? item)
+    {
+        if (item != null) { item.Dismissed = true; SetStatus(FailureStatus(item.Run)); }
+        cards.Children.Remove(card);
+        if (cards.Children.Count == 0) emptyState.Visibility = Visibility.Visible;
+    }
     /// <summary>About four lines of result text; the last one fades out.</summary>
     internal const double CollapsedResultHeight = 96;
-    void AddCard(TranslationResult result, string? glyph = null)
+    /// <param name="item">For a translation result: lets a failed card ask its service again.</param>
+    /// <param name="position">Where the card goes among the others; at the end when null.</param>
+    FrameworkElement AddCard(TranslationResult result, string? glyph = null, RunItem? item = null, int? position = null)
     {
         bool failed = result.Error != null;
         // Translations can carry Markdown; OCR output (cards with a glyph) is shown as recognized.
@@ -417,6 +486,8 @@ public sealed class MainWindow : ShellWindow
             speak = Theme.IconButton(Theme.IconSpeak, "朗读", (_, _) => ToggleSpeech(speak!, markdown && settings.MarkdownResults ? MarkdownView.PlainText(result.Text) : result.Text));
             controls.Add(copy); controls.Add(speak);
         }
+        FrameworkElement? card = null;
+        if (failed) controls.Add(Theme.IconButton(Theme.IconClose, "关闭", (_, _) => Dismiss(card!, item)).With(b => b.FontSize = 10));
         UIElement marker = failed ? Theme.Glyph(Theme.IconError, 13, "Danger")
             : glyph != null ? Theme.Glyph(glyph, 13, "AccentText")
             : Theme.ServiceDot(result.ServiceName);
@@ -426,7 +497,8 @@ public sealed class MainWindow : ShellWindow
         header.Margin = new Thickness(0, 0, 0, 8);
         DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
         UIElement content;
-        if (failed) content = MarkdownView.PassWheel(new TextBox { Text = result.Error!, FontSize = 13.5 }.Styled("ReadOnlyText").Ref(ForegroundProperty, "Danger"));
+        // A failed card is clicked as a whole to retry, so its message is not a text box that would take the click.
+        if (failed) content = Theme.Text(result.Error!, 13.5, "Danger").With(t => t.TextWrapping = TextWrapping.Wrap);
         else {
             var body = new MarkdownText(result.Text, 15.5, markdown && settings.MarkdownResults);
             if (toggle != null) resultViews.Add((toggle, body));
@@ -435,13 +507,21 @@ public sealed class MainWindow : ShellWindow
         // Clicking the header row folds a long result to its first few lines, so the cards below come into view.
         var fold = new Collapsible(content, CollapsedResultHeight);
         panel.Children.Add(fold);
-        header.Background = System.Windows.Media.Brushes.Transparent; header.Cursor = Cursors.Hand;
-        header.MouseLeftButtonDown += (_, e) => { fold.Collapsed = !fold.Collapsed; e.Handled = true; };
-        var card = Theme.Card(panel, new Thickness(18, 14, 18, 16), 12, shadow: !failed);
+        header.Background = System.Windows.Media.Brushes.Transparent;
+        card = Theme.Card(panel, new Thickness(18, 14, 18, 16), 12, shadow: !failed);
         if (failed && card is Border border) border.Ref(Border.BackgroundProperty, "DangerSoft").Ref(Border.BorderBrushProperty, "DangerStroke");
+        if (failed && item != null) {
+            // Clicking anywhere on a failed translation asks that service again.
+            card.Cursor = Cursors.Hand; card.ToolTip = "点击重试";
+            card.MouseLeftButtonDown += async (_, e) => { e.Handled = true; await RetryAsync(item); };
+        } else if (!failed) {
+            header.Cursor = Cursors.Hand;
+            header.MouseLeftButtonDown += (_, e) => { fold.Collapsed = !fold.Collapsed; e.Handled = true; };
+        }
         card.Margin = new Thickness(0, 0, 0, 12);
-        cards.Children.Add(card);
+        if (position is int at && at >= 0 && at <= cards.Children.Count) cards.Children.Insert(at, card); else cards.Children.Add(card);
         emptyState.Visibility = Visibility.Collapsed;
+        return card;
     }
     static void Flash(Button button)
     {

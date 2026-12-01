@@ -24,6 +24,50 @@ internal static class LoopbackChat
         return request.RootElement.Clone();
     }
 
+    // Answer one request with any status, content type and body chosen from the request; returns the request JSON.
+    public static async Task<JsonElement> RespondWithAsync(TcpListener listener, Func<JsonElement, (int Status, string ContentType, string Body)> answer)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        using var client = await listener.AcceptTcpClientAsync(token);
+        using var stream = client.GetStream();
+        var request = await ReadRequestAsync(stream, token);
+        var (status, contentType, body) = answer(request);
+        var bytes = Encoding.UTF8.GetBytes(body);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} X\r\nContent-Type: {contentType}\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n"), token);
+        await stream.WriteAsync(bytes, token);
+        return request;
+    }
+    public static Task<JsonElement> RespondWithAsync(TcpListener listener, int status, string contentType, string body) => RespondWithAsync(listener, _ => (status, contentType, body));
+
+    /// <summary>A streamed answer of the given pieces, as OpenAI-compatible services send it.</summary>
+    public static string Events(params string[] pieces) =>
+        string.Concat(pieces.Select(p => "data: {\"choices\":[{\"delta\":{\"content\":" + JsonSerializer.Serialize(p) + "}}]}\n\n")) + "data: [DONE]\n\n";
+
+    // Start a streamed answer with one piece, then send nothing more for the given time.
+    public static async Task RespondStalledAsync(TcpListener listener, TimeSpan pause)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        using var client = await listener.AcceptTcpClientAsync(token);
+        using var stream = client.GetStream();
+        await ReadRequestAsync(stream, token);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"), token);
+        await stream.WriteAsync(Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"半\"}}]}\n\n"), token);
+        await stream.FlushAsync(token);
+        await Task.Delay(pause, token);
+    }
+
+    static async Task<JsonElement> ReadRequestAsync(Stream stream, CancellationToken token)
+    {
+        string header = await ReadHeaderAsync(stream, token);
+        string length = header.Split("\r\n").Single(line => line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+        var body = new byte[int.Parse(length.Split(':')[1])];
+        await stream.ReadExactlyAsync(body, token);
+        using var request = JsonDocument.Parse(body);
+        return request.RootElement.Clone();
+    }
+
     // Answer one bodiless request (such as GET /v1/models) with the given JSON and return the request head.
     public static async Task<string> RespondGetAsync(TcpListener listener, string responseJson)
     {

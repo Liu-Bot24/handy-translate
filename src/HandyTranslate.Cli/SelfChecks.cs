@@ -100,6 +100,25 @@ internal static class SelfChecks
             Check(result == "你好", "real HTTP request and JSON response");
             await server;
 
+            var streamed = LoopbackChat.RespondWithAsync(listener, 200, "text/event-stream",
+                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n: keep-alive\n\n" + LoopbackChat.Events("你", "好", "\n世界"));
+            result = await TranslationEngine.TranslateOneAsync("Hello", "简体中文", new TranslationService { Endpoint = endpoint, Model = "test" }, CancellationToken.None);
+            Check((await streamed).GetProperty("stream").GetBoolean() && result == "你好\n世界", "translation asks for a streamed answer and joins its pieces");
+            Check(ChatApi.ParseEvents("data: {\"choices\":[{\"message\":{\"content\":\"整段\"}}]}\n\n") == "整段", "a stream that sends the whole message in one event is read");
+            try { ChatApi.ParseEvents("data: {\"error\":{\"message\":\"quota exceeded\"}}\n\n"); throw new Exception("stream error accepted"); }
+            catch (InvalidOperationException ex) { Check(ex.Message == "服务返回错误：quota exceeded", "an error event in the stream becomes the failure message"); }
+            try { ChatApi.ParseEvents(": keep-alive\n\n"); throw new Exception("empty stream accepted"); }
+            catch (InvalidOperationException ex) { Check(ex.Message == "响应格式无效", "a stream without any answer is reported"); }
+            var idle = ChatApi.IdleTimeout;
+            ChatApi.IdleTimeout = TimeSpan.FromSeconds(1);
+            try {
+                var stalled = LoopbackChat.RespondStalledAsync(listener, TimeSpan.FromSeconds(4));
+                var outcomes = new List<TranslationResult>();
+                await TranslationEngine.TranslateAsync("Hello", "简体中文", new[] { new TranslationService { Name = "停顿", Endpoint = endpoint, Model = "test" } }, r => outcomes.Add(r), CancellationToken.None);
+                Check(outcomes.Single().Error == "请求超时", "a stream that stops sending data times out instead of waiting forever");
+                await stalled;
+            } finally { ChatApi.IdleTimeout = idle; }
+
             server = Serve("[{\"type\":\"text\",\"text\":\" Line 1\"},{\"type\":\"text\",\"text\":\"Line 2 \"}]", request =>
                 Check(request.GetProperty("messages")[0].GetProperty("content")[1].GetProperty("image_url").GetProperty("url").GetString()!.StartsWith("data:image/png;base64,"), "vision request carries the image"));
             var ocr = await OcrEngine.RecognizeAsync(new byte[] { 1 }, new OcrSettings { Provider = "vision", Endpoint = endpoint, Model = "test" }, CancellationToken.None);

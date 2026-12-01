@@ -26,13 +26,13 @@ public static class AppInfo
 
 /// <summary>
 /// Bilibili's free public Index-Translate API (OpenAI-compatible, no key needed), used as the out-of-the-box service.
-/// Only the 35B-A3B model accepts images there; the 9B model is the faster text model.
+/// Only the 35B-A3B model handles images there; the 2B model is the fastest for text.
 /// </summary>
 public static class BuiltinService
 {
     public const string Name = "哔哩哔哩翻译";
     public const string Endpoint = "https://index-translate.bilibili.com/v1/chat/completions";
-    public const string TextModel = "Index-Translate-9B";
+    public const string TextModel = "Index-Translate-2B";
     public const string VisionModel = "Index-Translate-35B-A3B";
     public static TranslationService Create() => new() { Name = Name, Endpoint = Endpoint, Model = TextModel };
 }

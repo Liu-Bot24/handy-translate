@@ -188,3 +188,42 @@ public static class Theme
         IconReuse = "", IconSend = "",
         IconClear = "\uEA99", IconStop = "\uE71A", IconRefresh = "\uE72C";
 }
+
+/// <summary>
+/// Shows its child in full, or, when collapsed, only the top <see cref="CollapsedHeight"/> pixels with the bottom
+/// fading out. Content no taller than that is shown unchanged either way.
+/// </summary>
+public sealed class Collapsible : Decorator
+{
+    readonly Brush fade;
+    bool collapsed;
+
+    public Collapsible(UIElement child, double collapsedHeight)
+    {
+        Child = child; CollapsedHeight = collapsedHeight; ClipToBounds = true;
+        // Absolute coordinates: a relative mask would stretch over the whole child, including the part cut off.
+        fade = new LinearGradientBrush(new GradientStopCollection {
+            new GradientStop(Colors.Black, 0), new GradientStop(Colors.Black, 0.45), new GradientStop(Colors.Transparent, 1) },
+            new Point(0, 0), new Point(0, collapsedHeight)) { MappingMode = BrushMappingMode.Absolute };
+        fade.Freeze();
+    }
+    public double CollapsedHeight { get; }
+    public bool Collapsed { get => collapsed; set { collapsed = value; InvalidateMeasure(); } }
+    /// <summary>Collapsed and the content is cut off.</summary>
+    public bool Clipped { get; private set; }
+
+    protected override Size MeasureOverride(Size available)
+    {
+        if (Child == null) return default;
+        Child.Measure(new Size(available.Width, double.PositiveInfinity));
+        var size = Child.DesiredSize;
+        Clipped = collapsed && size.Height > CollapsedHeight + 1;
+        return new Size(size.Width, Clipped ? CollapsedHeight : size.Height);
+    }
+    protected override Size ArrangeOverride(Size final)
+    {
+        Child?.Arrange(new Rect(0, 0, final.Width, Math.Max(final.Height, Child.DesiredSize.Height)));
+        OpacityMask = Clipped ? fade : null;
+        return final;
+    }
+}

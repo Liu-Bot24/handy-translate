@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using HandyTranslate;
 
 // Exercises actual WPF click handlers with in-memory clipboard data, a loopback service,
@@ -43,6 +44,39 @@ internal static class InteractionChecks
             finally { Speech.Stop(); app.Shutdown(); }
         });
         app.Run(); return exit;
+    }
+    // Layout needs a real window, so this one is shown off-screen.
+    static async Task CheckResultFolding()
+    {
+        var window = new MainWindow(new AppSettings { SaveHistory = false }, desktopIntegration: false) { Left = -4000, Top = 0, Width = 900, Height = 700 };
+        window.SaveSettings = _ => { };
+        try {
+            window.Show();
+            string longText = string.Join("\n", Enumerable.Range(1, 30).Select(i => $"第 {i} 行译文"));
+            window.SetVerificationContent("source", new List<TranslationResult> { new("长结果", longText) { ElapsedMs = 1200 }, new("短结果", "一行") { ElapsedMs = 300 } }, "");
+            window.UpdateLayout();
+            var cards = Field<StackPanel>(window, "cards");
+            var folds = Find<Collapsible>(cards).ToArray();
+            var headers = folds.Select(f => (DockPanel)((DockPanel)f.Parent).Children[0]).ToArray();
+            void Press(UIElement target) => target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseDownEvent });
+            double full = folds[0].ActualHeight;
+            Check(folds.Length == 2 && folds.All(f => !f.Collapsed) && full > 300, "results start unfolded and show all their text");
+            Check(headers.All(h => h.Cursor == Cursors.Hand), "the pointer turns into a hand over a result's header row");
+            Press(headers[0]); window.UpdateLayout();
+            Check(folds[0].Collapsed && folds[0].Clipped && Math.Abs(folds[0].ActualHeight - MainWindow.CollapsedResultHeight) < 0.5 && folds[0].OpacityMask != null,
+                "clicking the header folds a long result to a few fading lines");
+            Press(headers[1]); window.UpdateLayout();
+            Check(folds[1].Collapsed && !folds[1].Clipped && folds[1].OpacityMask == null && folds[1].ActualHeight < MainWindow.CollapsedResultHeight, "a short result folds without being cut or faded");
+            var copy = Find<Button>(headers[0]).Single(b => Equals(b.ToolTip, "复制"));
+            Press(copy); copy.ReleaseMouseCapture(); window.UpdateLayout();
+            Check(folds[0].Collapsed, "pressing a header button does not unfold the result");
+            Press(Find<TextBlock>(headers[0]).First(t => t.Text == "长结果")); window.UpdateLayout();
+            Check(!folds[0].Collapsed && !folds[0].Clipped && folds[0].OpacityMask == null && Math.Abs(folds[0].ActualHeight - full) < 0.5, "clicking the title again shows the whole result");
+            var toggle = Find<ToggleButton>(headers[0]).Single();
+            Press(headers[0]); toggle.IsChecked = true; toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); window.UpdateLayout();
+            Check(folds[0].Collapsed && folds[0].Clipped && Math.Abs(folds[0].ActualHeight - MainWindow.CollapsedResultHeight) < 0.5, "a folded result stays folded when Markdown rendering is switched");
+        } finally { window.Close(); }
+        await Task.CompletedTask;
     }
     // Keyboard focus needs a real window, so this one is shown off-screen.
     static async Task CheckSourceEditing()
@@ -427,6 +461,7 @@ internal static class InteractionChecks
         sourceToggle.IsChecked = false; sourceToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await CheckLoadedStyles();
         await CheckSourceEditing();
+        await CheckResultFolding();
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();
         CheckHistoryView();

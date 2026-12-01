@@ -397,6 +397,8 @@ public sealed class MainWindow : ShellWindow
           catch (Exception ex) { SetStatus("翻译失败：" + ex.Message); }
         finally { active.Dispose(); active = null; SetBusy(false); }
     }
+    /// <summary>About four lines of result text; the last one fades out.</summary>
+    internal const double CollapsedResultHeight = 96;
     void AddCard(TranslationResult result, string? glyph = null)
     {
         bool failed = result.Error != null;
@@ -423,12 +425,18 @@ public sealed class MainWindow : ShellWindow
         var header = Header(marker, result.ServiceName, failed ? "Danger" : "TextMuted", elapsed, controls.ToArray());
         header.Margin = new Thickness(0, 0, 0, 8);
         DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
-        if (failed) panel.Children.Add(MarkdownView.PassWheel(new TextBox { Text = result.Error!, FontSize = 13.5 }.Styled("ReadOnlyText").Ref(ForegroundProperty, "Danger")));
+        UIElement content;
+        if (failed) content = MarkdownView.PassWheel(new TextBox { Text = result.Error!, FontSize = 13.5 }.Styled("ReadOnlyText").Ref(ForegroundProperty, "Danger"));
         else {
             var body = new MarkdownText(result.Text, 15.5, markdown && settings.MarkdownResults);
             if (toggle != null) resultViews.Add((toggle, body));
-            panel.Children.Add(body);
+            content = body;
         }
+        // Clicking the header row folds a long result to its first few lines, so the cards below come into view.
+        var fold = new Collapsible(content, CollapsedResultHeight);
+        panel.Children.Add(fold);
+        header.Background = System.Windows.Media.Brushes.Transparent; header.Cursor = Cursors.Hand;
+        header.MouseLeftButtonDown += (_, e) => { fold.Collapsed = !fold.Collapsed; e.Handled = true; };
         var card = Theme.Card(panel, new Thickness(18, 14, 18, 16), 12, shadow: !failed);
         if (failed && card is Border border) border.Ref(Border.BackgroundProperty, "DangerSoft").Ref(Border.BorderBrushProperty, "DangerStroke");
         card.Margin = new Thickness(0, 0, 0, 12);

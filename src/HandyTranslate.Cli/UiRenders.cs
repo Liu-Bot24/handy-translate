@@ -58,9 +58,25 @@ internal static class UiRenders
             return window;
         }
 
+        string longText = string.Join("\n", Enumerable.Range(1, 12).Select(i => $"第 {i} 段：好用的工具应该让日常工作更轻松，选中一句话，按下快捷键，继续专注当前任务。"));
+        var longResults = new List<TranslationResult> {
+            new("翻译服务 A（示例）", longText) { ElapsedMs = 3749 }, new("翻译服务 B（示例）", longText) { ElapsedMs = 28920 }, new("翻译服务 C（示例）", "短结果折叠后保持原样。") { ElapsedMs = 610 }
+        };
+        // The first and last results folded, as after clicking their header rows.
+        MainWindow Folded(AppSettings s)
+        {
+            var window = Home(s, source, longResults);
+            var folds = new List<Collapsible>();
+            void Walk(DependencyObject node) { if (node is Collapsible c) folds.Add(c); foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>()) Walk(child); }
+            Walk(window);
+            folds[0].Collapsed = folds[2].Collapsed = true;
+            return window;
+        }
+
         foreach (var dark in new[] { false, true }) {
             Theme.Initialize(dark);
             string suffix = dark ? "-dark" : "";
+            Save(Folded(settings), $"main-folded{suffix}.png", 820, 1000);
             Save(Home(settings, source, results), $"main-results{suffix}.png", 820, 660);
             Save(Home(markdownSettings, markdownSource, markdownResults), $"main-markdown{suffix}.png", 820, 1000);
             Save(Home(settings, "", Array.Empty<TranslationResult>()), $"main-empty{suffix}.png", 820, 660);

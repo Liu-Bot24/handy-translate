@@ -152,7 +152,7 @@ internal static class InteractionChecks
         HistoryStore.PathOverride = file;
         var window = new MainWindow(new AppSettings { SaveHistory = false }, desktopIntegration: false) { Left = -4000, Top = 0 };
         try {
-            HistoryStore.Add(new HistoryEntry { Source = "earlier source", Target = "English", Results = new() { new("A", "earlier translation") } });
+            HistoryStore.Add(new HistoryEntry { Source = "earlier source", Favorite = true, Target = "English", Results = new() { new("A", "earlier translation") } });
             window.Show();
             window.SetVerificationContent("running", new List<TranslationResult>(), "", busyState: true);
             var cancel = Field<Button>(window, "cancel");
@@ -169,6 +169,14 @@ internal static class InteractionChecks
                     Check(list.Items.Count == 2, "a translation finished while history is open appears in the list");
                     window.GetType().GetMethod("SetBusy", Private)!.Invoke(window, new object[] { false });
                     Check(reuse.IsEnabled, "reuse becomes available when the task ends");
+                    history.Clear(count => {
+                        if (count != 1) throw new Exception("Wrong count in the confirmation");
+                        HistoryStore.Add(new HistoryEntry { Source = "arrived during confirmation" });
+                        return true;
+                    });
+                    Check(HistoryStore.Load().Count == 3, "a stale clear confirmation cannot delete an unconfirmed arrival");
+                    history.Clear(count => count == 2);
+                    Check(HistoryStore.Load() is [{ Favorite: true }], "fresh confirmation clears just the shown nonfavorites");
                     inspected.SetResult();
                 } catch (Exception ex) { inspected.SetException(ex); }
                 finally { history.Close(); }

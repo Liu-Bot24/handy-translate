@@ -52,7 +52,8 @@ public sealed class HistoryWindow : ShellWindow
         var root = new DockPanel { Margin = new Thickness(20, 6, 20, 14) }; Body = root;
 
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 12) }; DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
-        var clear = Theme.TextButton("清空未收藏", (_, _) => Clear(), "DangerButton", Theme.IconDelete);
+        var clear = Theme.TextButton("清空未收藏", (_, _) => Clear(count => MessageBox.Show(this,
+            $"清空 {count} 条未收藏的记录？", "清空历史", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes), "DangerButton", Theme.IconDelete);
         DockPanel.SetDock(clear, Dock.Right); top.Children.Add(clear);
         favoritesOnly.Styled("Chip").With(c => c.HorizontalAlignment = HorizontalAlignment.Left);
         top.Children.Add(favoritesOnly); favoritesOnly.Checked += (_, _) => Refresh(); favoritesOnly.Unchecked += (_, _) => Refresh();
@@ -181,5 +182,16 @@ public sealed class HistoryWindow : ShellWindow
     }
     void Copy() { if (Selected is not { } entry) return; try { var text = view == HistoryViews.Source ? entry.Source : string.Join("\n\n", entry.Results.Where(r => r.Error == null).Select(r => r.Text)); if (text.Length > 0) { Clipboard.SetText(text); status.Text = "已复制"; } } catch (Exception ex) { status.Text = "复制失败：" + ex.Message; } }
     void Delete() { if (Selected is { } entry && MessageBox.Show(this, "删除这条记录？", "删除记录", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) Mutate(items => items.RemoveAll(e => HistoryStore.Same(e, entry))); }
-    void Clear() { var count = entries.Count(e => !e.Favorite); if (count == 0) return; if (MessageBox.Show(this, $"清空 {count} 条未收藏的记录？", "清空历史", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) Mutate(items => items.RemoveAll(e => !e.Favorite)); }
+    internal void Clear(Func<int, bool> confirm)
+    {
+        static IEnumerable<(DateTimeOffset, string)> Candidates(List<HistoryEntry> rows) =>
+            rows.Where(e => !e.Favorite).Select(e => (e.Time, e.Source));
+        var confirmed = Candidates(entries).ToArray();
+        if (confirmed.Length == 0 || !confirm(confirmed.Length)) return;
+        Mutate(items => {
+            if (!Candidates(items).SequenceEqual(confirmed))
+                throw new InvalidOperationException("历史记录已变化，请重新确认要清空的记录");
+            items.RemoveAll(e => !e.Favorite);
+        });
+    }
 }

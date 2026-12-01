@@ -82,6 +82,11 @@ internal static class SelfChecks
         var secret = "test-only-not-a-real-key";
         var encrypted = Secrets.Protect(secret);
         Check(encrypted != secret && Secrets.Unprotect(encrypted) == secret, "DPAPI roundtrip");
+        Check(Secrets.Protect("") == "" && Secrets.Unprotect("") == "", "empty DPAPI values remain empty");
+        try { Secrets.Unprotect("AAAA"); throw new Exception("invalid protected blob accepted"); }
+        catch (System.Security.Cryptography.CryptographicException ex) { Check(ex.Message == "API Key 无法解密，请重新填写", "invalid DPAPI data keeps the user-facing error"); }
+        try { Secrets.Unprotect("%%%"); throw new Exception("invalid base64 accepted"); }
+        catch (FormatException) { Check(true, "invalid base64 retains its format error"); }
 
         var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
         string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";

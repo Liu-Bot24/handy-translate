@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,30 +21,13 @@ public static class Secrets
 
     static byte[] Transform(byte[] bytes, bool protect)
     {
-        var input = new Blob { Size = bytes.Length, Data = Marshal.AllocHGlobal(bytes.Length) };
-        Blob output = default;
         try {
-            Marshal.Copy(bytes, 0, input.Data, bytes.Length);
-            bool ok = protect
-                ? CryptProtectData(ref input, null, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, UiForbidden, out output)
-                : CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, UiForbidden, out output);
-            if (!ok) throw new CryptographicException("API Key 无法解密，请重新填写");
-            var result = new byte[output.Size];
-            Marshal.Copy(output.Data, result, 0, result.Length);
-            return result;
-        } finally {
-            for (int i = 0; i < input.Size; i++) Marshal.WriteByte(input.Data, i, 0);
-            Marshal.FreeHGlobal(input.Data);
-            if (output.Data != IntPtr.Zero) LocalFree(output.Data);
-            CryptographicOperations.ZeroMemory(bytes);
-        }
+            return protect ? ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser)
+                           : ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser);
+        } catch (CryptographicException) {
+            throw new CryptographicException("API Key 无法解密，请重新填写");
+        } finally { CryptographicOperations.ZeroMemory(bytes); }
     }
-
-    const uint UiForbidden = 1;
-    [StructLayout(LayoutKind.Sequential)] struct Blob { public int Size; public IntPtr Data; }
-    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CryptProtectData(ref Blob input, string? description, IntPtr entropy, IntPtr reserved, IntPtr prompt, uint flags, out Blob output);
-    [DllImport("crypt32.dll", SetLastError = true)] static extern bool CryptUnprotectData(ref Blob input, IntPtr description, IntPtr entropy, IntPtr reserved, IntPtr prompt, uint flags, out Blob output);
-    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr value);
 }
 
 /// <summary>Settings in %LOCALAPPDATA%\YiQu\settings.json, written atomically.</summary>

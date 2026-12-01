@@ -1,6 +1,10 @@
-﻿; Inno Setup script for 译取. Built by scripts/build_installer.ps1, which passes AppVersion and SourceDir.
+﻿; Inno Setup script for 随手译 (named 译取 up to 1.0.3). Built by scripts/build_installer.ps1, which passes AppVersion and SourceDir.
 ; Installs per user (no admin). Settings, API keys and history live in %LOCALAPPDATA%\YiQu and are
-; never part of the package; uninstalling leaves them in place.
+; never part of the package; uninstalling leaves them in place. AppId, the install folder and the
+; executable keep the YiQu names so upgrades from 译取 replace it in place.
+
+#define AppDisplayName "随手译"
+#define PreviousDisplayName "译取"
 
 #ifndef AppVersion
   #error AppVersion must be defined (run scripts/build_installer.ps1)
@@ -11,13 +15,13 @@
 
 [Setup]
 AppId={{6F1C2B9E-3A57-4C1E-9B7D-2E8A41D3C0F5}
-AppName=译取
-AppVerName=译取 {#AppVersion}
+AppName={#AppDisplayName}
+AppVerName={#AppDisplayName} {#AppVersion}
 AppVersion={#AppVersion}
 AppPublisher=YiQu
 VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\YiQu
-DefaultGroupName=译取
+DefaultGroupName={#AppDisplayName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -27,7 +31,7 @@ OutputDir=..\release
 OutputBaseFilename=YiQu-Setup-{#AppVersion}
 SetupIconFile=..\src\YiQu\Assets\YiQu.ico
 UninstallDisplayIcon={app}\YiQu.exe
-UninstallDisplayName=译取
+UninstallDisplayName={#AppDisplayName}
 WizardStyle=modern
 ShowLanguageDialog=no
 Compression=lzma2/ultra64
@@ -44,20 +48,25 @@ Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "autostart"; Description: "开机时自动启动译取"; GroupDescription: "启动选项："; Flags: unchecked
+Name: "autostart"; Description: "开机时自动启动{#AppDisplayName}"; GroupDescription: "启动选项："; Flags: unchecked
+
+[InstallDelete]
+; Shortcuts under the previous name; the new ones below replace them.
+Type: files; Name: "{autoprograms}\{#PreviousDisplayName}.lnk"
+Type: files; Name: "{autodesktop}\{#PreviousDisplayName}.lnk"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\译取"; Filename: "{app}\YiQu.exe"
-Name: "{autodesktop}\译取"; Filename: "{app}\YiQu.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppDisplayName}"; Filename: "{app}\YiQu.exe"
+Name: "{autodesktop}\{#AppDisplayName}"; Filename: "{app}\YiQu.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "YiQu"; ValueData: """{app}\YiQu.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\YiQu.exe"; Description: "{cm:LaunchProgram,译取}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\YiQu.exe"; Description: "{cm:LaunchProgram,{#AppDisplayName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // The uninstaller has no Restart Manager step, and the tray app hides instead of closing.

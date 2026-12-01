@@ -21,7 +21,7 @@ public sealed class TranslationService
 /// <summary>The name users see. Program files, the data folder and the installer id keep "YiQu" so upgrades find them.</summary>
 public static class AppInfo
 {
-    public const string Name = "译取";
+    public const string Name = "随手译"; // Named 译取 up to 1.0.3.
 }
 
 /// <summary>

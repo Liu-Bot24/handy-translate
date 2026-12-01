@@ -48,7 +48,7 @@ public sealed class HistoryWindow : ShellWindow
             foreach (var text in texts) text.Markdown = on;
             setMarkdown?.Invoke(on);
         };
-        Title = "历史与收藏 · 译取"; Width = 920; Height = 620; MinWidth = 640; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = "历史与收藏 · " + AppInfo.Name; Width = 920; Height = 620; MinWidth = 640; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new DockPanel { Margin = new Thickness(20, 6, 20, 14) }; Body = root;
 
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 12) }; DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);

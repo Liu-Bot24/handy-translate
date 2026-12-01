@@ -70,7 +70,8 @@ internal static class UiRenders
             Save(new HistoryWindow(_ => { }, entries, view: HistoryViews.Source), $"history-source{suffix}.png", 920, 620);
             Save(Settings(settings, 0), $"settings-services{suffix}.png", 860, 720);
             Save(Settings(settings, 1), $"settings-ocr{suffix}.png", 860, 720);
-            Save(Settings(new AppSettings(), 1), $"settings-windows-ocr{suffix}.png", 860, 720);
+            Save(Settings(new AppSettings { Ocr = new OcrSettings { Provider = "windows" } }, 1), $"settings-windows-ocr{suffix}.png", 860, 720);
+            Save(Settings(new AppSettings(), 1), $"settings-vision{suffix}.png", 860, 900);
         }
         Theme.Initialize(false);
         Save(Home(settings, source, results), "main-narrow.png", 520, 660);

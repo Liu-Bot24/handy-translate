@@ -45,10 +45,10 @@ public sealed class MainWindow : ShellWindow
     bool busy;
 
     public MainWindow(AppSettings settings) : this(settings, true) { }
-    internal MainWindow(AppSettings settings, bool desktopIntegration) : base("译取", dialog: false)
+    internal MainWindow(AppSettings settings, bool desktopIntegration) : base(AppInfo.Name, dialog: false)
     {
         this.settings = settings;
-        Title = "译取";
+        Title = AppInfo.Name;
         Width = 820; Height = 660; MinWidth = 520; MinHeight = 460;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
@@ -192,7 +192,7 @@ public sealed class MainWindow : ShellWindow
         }
         catch (Exception ex) { SetStatus("快捷键注册失败：" + ex.Message); }
         using (var iconStream = Theme.IconStream())
-            tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize), Text = "译取", Visible = true };
+            tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize), Text = AppInfo.Name, Visible = true };
         var menu = new Forms.ContextMenuStrip();
         TrayMenuStyle.Apply(menu);
         menu.Items.Add(TrayMenuStyle.Item("输入翻译", HotkeyManager.Label(Hotkey.Input), () => Dispatcher.Invoke(ShowApp)));
@@ -380,7 +380,7 @@ public sealed class MainWindow : ShellWindow
         if (language == "自动") {
             language = TranslationEngine.ResolveTarget(text, settings);
             // A non-Chinese primary language resolves to a conditional prompt phrase; history shows the pair instead.
-            shown = language == settings.PrimaryLanguage || language == settings.SecondaryLanguage ? language : $"{settings.PrimaryLanguage} / {settings.SecondaryLanguage}";
+            shown = ShownTarget(language);
         }
         active = new CancellationTokenSource(); SetBusy(true); ClearCards();
         SetStatus("正在翻译…");
@@ -456,6 +456,7 @@ public sealed class MainWindow : ShellWindow
     async Task RecognizeImageAsync(byte[] image, bool thenTranslate)
     {
         if (busy) { SetStatus("请等待当前任务完成"); return; }
+        if (thenTranslate && settings.Ocr.Provider == "vision" && settings.Ocr.TranslateImage) { await TranslateImageAsync(image); return; }
         active = new CancellationTokenSource(); SetBusy(true); SetStatus("正在识别文字…");
         string? recognized = null;
         try {
@@ -468,6 +469,48 @@ public sealed class MainWindow : ShellWindow
         finally { active.Dispose(); active = null; SetBusy(false); }
         if (thenTranslate && !string.IsNullOrWhiteSpace(recognized)) await TranslateAsync();
     }
+    /// <summary>
+    /// Sends the image itself to the vision model for translation. The model also transcribes it in parallel, so the
+    /// source box and history get the original text and it can be translated again with the text services.
+    /// </summary>
+    async Task TranslateImageAsync(byte[] image)
+    {
+        if (busy) { SetStatus("请等待当前任务完成"); return; }
+        string language = (string?)target.SelectedItem ?? "自动";
+        // The text is not known yet, so the automatic target is given to the model as a condition.
+        if (language == "自动") language = $"{settings.PrimaryLanguage}（如果图片中的文字已经是 {settings.PrimaryLanguage}，则翻译为 {settings.SecondaryLanguage}）";
+        string shown = ShownTarget(language);
+        var ocr = settings.Ocr; // Settings saved meanwhile apply to the next image.
+        var cancellation = new CancellationTokenSource(); active = cancellation;
+        SetBusy(true); ClearCards(); SetSource(""); SetStatus("正在翻译图片…");
+        string name = "图片翻译 · " + ocr.Model;
+        TranslationResult? result = null;
+        string? recognized = null, recognitionError = null;
+        async Task Translate()
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try { result = new(name, await OcrEngine.TranslateImageAsync(image, language, ocr, cancellation.Token)) { ElapsedMs = clock.ElapsedMilliseconds }; }
+            catch (Exception ex) when (ex is not OperationCanceledException) { result = new(name, "", ex.Message) { ElapsedMs = clock.ElapsedMilliseconds }; }
+            AddCard(result);
+        }
+        async Task Recognize()
+        {
+            try { recognized = (await OcrEngine.RecognizeAsync(image, ocr, cancellation.Token)).Text; SetSource(recognized); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { recognitionError = ex.Message; }
+        }
+        try {
+            await Task.WhenAll(Translate(), Recognize());
+            SetStatus(result!.Error != null ? "图片翻译失败" : recognitionError != null ? "原文识别失败：" + recognitionError : "");
+            if (settings.SaveHistory && result.Error == null) {
+                try { HistoryStore.Add(new HistoryEntry { Source = string.IsNullOrWhiteSpace(recognized) ? "（图片）" : recognized, Target = shown, Results = new() { result } }); }
+                catch (Exception ex) { SetStatus("历史记录保存失败：" + ex.Message); }
+            }
+        } catch (OperationCanceledException) { SetStatus("已取消"); }
+        finally { cancellation.Dispose(); active = null; SetBusy(false); }
+    }
+    /// <summary>The target as history shows it: a conditional phrase is shown as the language pair.</summary>
+    string ShownTarget(string language) =>
+        language == settings.PrimaryLanguage || language == settings.SecondaryLanguage ? language : $"{settings.PrimaryLanguage} / {settings.SecondaryLanguage}";
     internal void SetVerificationContent(string text, IReadOnlyList<TranslationResult> results, string message, bool busyState = false)
     {
         SetSource(text); ClearCards();

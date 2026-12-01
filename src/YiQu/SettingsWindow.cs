@@ -27,7 +27,7 @@ public sealed class SettingsWindow : ShellWindow
     {
         this.unavailableKeys = unavailableKeys ?? Array.Empty<Hotkey>();
         draft = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(current)) ?? new();
-        Title = "设置 · 译取"; Width = 860; Height = 720; MinWidth = 660; MinHeight = 480;
+        Title = "设置 · " + AppInfo.Name; Width = 860; Height = 720; MinWidth = 660; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new DockPanel(); Body = root;
 
@@ -50,7 +50,7 @@ public sealed class SettingsWindow : ShellWindow
             draft.Services.Add(service); AddService(service, expand: true);
         }, "Dashed", Theme.IconAdd).With(b => b.Margin = new Thickness(0, 2, 0, 0)));
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconTranslate, "翻译服务"), Content = Scroll(translations) });
-        tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconScan, "文字识别 OCR"), Content = Scroll(BuildOcr()) });
+        tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconScan, "图片识别"), Content = Scroll(BuildOcr()) });
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconSettings, "常规"), Content = Scroll(BuildGeneral()) });
         Closing += (_, _) => { download?.Cancel(); lifetime.Cancel(); };
     }
@@ -117,6 +117,40 @@ public sealed class SettingsWindow : ShellWindow
         password.PasswordChanged += (_, _) => password.Tag = null;
         panel.Children.Add(password); return password;
     }
+    /// <summary>
+    /// Model box with a button that reads the endpoint's model list into a dropdown below it; choosing an entry fills the box.
+    /// </summary>
+    TextBox ModelField(Panel panel, string value, string hint, TextBox endpoint, Func<string> protectedKey)
+    {
+        panel.Children.Add(Label("模型"));
+        var model = new TextBox { Text = value, Tag = hint, MinHeight = 34, TextWrapping = TextWrapping.NoWrap, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+        var row = new DockPanel();
+        var fetch = new Button { Content = Theme.IconText(Theme.IconRefresh, "读取模型", 13), Margin = new Thickness(8, 0, 0, 0), MinWidth = 104, ToolTip = "从接口读取可用模型" };
+        DockPanel.SetDock(fetch, Dock.Right); row.Children.Add(fetch); row.Children.Add(model);
+        panel.Children.Add(row);
+        var models = new ComboBox { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed, MaxDropDownHeight = 360, ToolTip = "选择后填入上方的模型" };
+        models.SetValue(VirtualizingPanel.IsVirtualizingProperty, true);
+        models.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));
+        var status = Note("").With(t => t.Visibility = Visibility.Collapsed);
+        panel.Children.Add(models); panel.Children.Add(status);
+        models.SelectionChanged += (_, _) => { if (models.SelectedItem is string chosen) model.Text = chosen; };
+        // Typing another model clears the selection, so picking the listed one again still fills it in.
+        model.TextChanged += (_, _) => { if (models.SelectedItem is string chosen && chosen != model.Text.Trim()) models.SelectedItem = null; };
+        fetch.Click += async (_, _) => {
+            fetch.IsEnabled = false; status.Visibility = Visibility.Visible; status.Text = "正在读取模型列表…";
+            try {
+                var ids = await ChatApi.ListModelsAsync(endpoint.Text.Trim(), protectedKey(), lifetime.Token);
+                models.ItemsSource = ids;
+                models.SelectedItem = ids.FirstOrDefault(id => id == model.Text.Trim()); // Keeps the typed model when it is listed.
+                models.Visibility = Visibility.Visible;
+                status.Text = $"共 {ids.Count} 个模型，从下拉框选择即可填入";
+                if (models.SelectedItem == null) models.IsDropDownOpen = true;
+            } catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+              catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Security.Cryptography.CryptographicException or FormatException) { status.Text = ex.Message; }
+            finally { fetch.IsEnabled = true; }
+        };
+        return model;
+    }
     static string ProtectedSecret(PasswordBox box) => box.Tag is string original ? original : (string.IsNullOrEmpty(box.Password) ? "" : Secrets.Protect(box.Password));
     void AddService(TranslationService service, bool expand = false, int? position = null)
     {
@@ -124,36 +158,9 @@ public sealed class SettingsWindow : ShellWindow
         var enabled = new CheckBox { Content = "启用", IsChecked = service.Enabled, Margin = new Thickness(0, 12, 0, 2) }; panel.Children.Add(enabled);
         var name = Field(panel, "名称", service.Name, hint: "例如 我的翻译服务");
         var endpoint = Field(panel, "接口地址", service.Endpoint, hint: "https://api.example.com/v1/chat/completions");
-        var model = Field(panel, "模型", service.Model, hint: "例如 example-model");
-        // The model box shares its row with a button that reads the service's model list into a dropdown below.
-        int modelIndex = panel.Children.IndexOf(model);
-        panel.Children.RemoveAt(modelIndex);
-        var modelRow = new DockPanel();
-        var fetch = new Button { Content = Theme.IconText(Theme.IconRefresh, "读取模型", 13), Margin = new Thickness(8, 0, 0, 0), MinWidth = 104, ToolTip = "从接口读取可用模型" };
-        DockPanel.SetDock(fetch, Dock.Right); modelRow.Children.Add(fetch); modelRow.Children.Add(model);
-        panel.Children.Insert(modelIndex, modelRow);
-        var models = new ComboBox { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed, MaxDropDownHeight = 360, ToolTip = "选择后填入上方的模型" };
-        models.SetValue(VirtualizingPanel.IsVirtualizingProperty, true);
-        models.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));
-        var fetchStatus = Note("").With(t => t.Visibility = Visibility.Collapsed);
-        panel.Children.Insert(modelIndex + 1, models); panel.Children.Insert(modelIndex + 2, fetchStatus);
-        models.SelectionChanged += (_, _) => { if (models.SelectedItem is string chosen) model.Text = chosen; };
-        // Typing another model clears the selection, so picking the listed one again still fills it in.
-        model.TextChanged += (_, _) => { if (models.SelectedItem is string chosen && chosen != model.Text.Trim()) models.SelectedItem = null; };
-        var key = SecretField(panel, service.ProtectedApiKey);
-        fetch.Click += async (_, _) => {
-            fetch.IsEnabled = false; fetchStatus.Visibility = Visibility.Visible; fetchStatus.Text = "正在读取模型列表…";
-            try {
-                var ids = await ChatApi.ListModelsAsync(endpoint.Text.Trim(), ProtectedSecret(key), lifetime.Token);
-                models.ItemsSource = ids;
-                models.SelectedItem = ids.FirstOrDefault(id => id == model.Text.Trim()); // Keeps the typed model when it is listed.
-                models.Visibility = Visibility.Visible;
-                fetchStatus.Text = $"共 {ids.Count} 个模型，从下拉框选择即可填入";
-                if (models.SelectedItem == null) models.IsDropDownOpen = true;
-            } catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-              catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Security.Cryptography.CryptographicException or FormatException) { fetchStatus.Text = ex.Message; }
-            finally { fetch.IsEnabled = true; }
-        };
+        PasswordBox? key = null;
+        var model = ModelField(panel, service.Model, "例如 example-model", endpoint, () => ProtectedSecret(key!));
+        key = SecretField(panel, service.ProtectedApiKey);
         var prompt = Field(panel, "系统提示词", service.SystemPrompt, true);
         panel.Children.Add(Note("{target} 代表目标语言"));
 
@@ -189,7 +196,7 @@ public sealed class SettingsWindow : ShellWindow
         Action commit = () => {
             service.Name = name.Text.Trim(); service.Enabled = enabled.IsChecked == true;
             service.Endpoint = endpoint.Text.Trim(); service.Model = model.Text.Trim(); service.SystemPrompt = prompt.Text;
-            service.ProtectedApiKey = ProtectedSecret(key);
+            service.ProtectedApiKey = ProtectedSecret(key!);
             if (service.Enabled) {
                 if (string.IsNullOrWhiteSpace(service.Name) || string.IsNullOrWhiteSpace(service.Model)) throw new InvalidOperationException("请填写服务名称和模型");
                 ValidateEndpoint(service.Endpoint, service.Name);
@@ -201,7 +208,7 @@ public sealed class SettingsWindow : ShellWindow
         actions.Children.Add(Theme.TextButton("复制服务", (_, _) => {
             var copy = new TranslationService {
                 Name = (string.IsNullOrWhiteSpace(name.Text) ? "新服务" : name.Text.Trim()) + " 副本", Enabled = enabled.IsChecked == true,
-                Endpoint = endpoint.Text.Trim(), Model = model.Text.Trim(), SystemPrompt = prompt.Text, ProtectedApiKey = ProtectedSecret(key)
+                Endpoint = endpoint.Text.Trim(), Model = model.Text.Trim(), SystemPrompt = prompt.Text, ProtectedApiKey = ProtectedSecret(key!)
             };
             int at = draft.Services.IndexOf(service) + 1;
             draft.Services.Insert(at, copy);
@@ -217,17 +224,17 @@ public sealed class SettingsWindow : ShellWindow
     }
     UIElement BuildOcr()
     {
-        var page = Page("文字识别 OCR", "Windows OCR、RapidOCR 和 Tesseract 在本机识别；视觉模型会将截图发送到所配置的服务。");
-        var engine = Section(page, "识别引擎");
+        var page = Page("图片识别与翻译", "用于截图翻译、截图 OCR、图片 OCR 和剪贴板图片。视觉模型在线识别和翻译，图片会发送到所配置的服务；Windows OCR、RapidOCR 和 Tesseract 在本机识别文字，翻译时再交给翻译服务。");
+        var engine = Section(page, "处理方式");
         var provider = new ComboBox { Margin = new Thickness(0, 12, 0, 0), SelectedValuePath = "Tag", MinHeight = 38 };
-        provider.Items.Add(new ComboBoxItem { Content = "Windows OCR", Tag = "windows" });
-        provider.Items.Add(new ComboBoxItem { Content = "RapidOCR", Tag = "rapidocr" });
-        provider.Items.Add(new ComboBoxItem { Content = "Tesseract", Tag = "tesseract" });
         provider.Items.Add(new ComboBoxItem { Content = "视觉模型（在线）", Tag = "vision" });
+        provider.Items.Add(new ComboBoxItem { Content = "Windows OCR（本机）", Tag = "windows" });
+        provider.Items.Add(new ComboBoxItem { Content = "RapidOCR（本机）", Tag = "rapidocr" });
+        provider.Items.Add(new ComboBoxItem { Content = "Tesseract（本机）", Tag = "tesseract" });
         provider.SelectedValue = draft.Ocr.Provider;
         if (provider.SelectedIndex < 0) provider.SelectedIndex = 0;
         engine.Children.Add(provider);
-        var options = Section(page, "引擎设置");
+        var options = Section(page, "设置");
         var windows = new StackPanel(); var rapid = new StackPanel(); var tess = new StackPanel(); var vision = new StackPanel();
         options.Children.Add(windows); options.Children.Add(rapid); options.Children.Add(tess); options.Children.Add(vision);
         var language = Field(windows, "识别语言", draft.Ocr.Language, hint: "例如 zh-Hans");
@@ -271,9 +278,17 @@ public sealed class SettingsWindow : ShellWindow
         };
         var path = Field(tess, "程序路径", draft.Ocr.TesseractPath, hint: "tesseract.exe");
         var languages = Field(tess, "识别语言", draft.Ocr.TesseractLanguages, hint: "例如 chi_sim+eng");
+        vision.Children.Add(Note($"默认使用哔哩哔哩 Index-Translate 免费接口（{BuiltinService.VisionModel}），无需 API Key；也可以换成其他支持图片输入的 OpenAI 兼容接口。"));
         var endpoint = Field(vision, "接口地址", draft.Ocr.Endpoint, hint: "https://…/v1/chat/completions");
-        var model = Field(vision, "模型", draft.Ocr.Model, hint: "需支持图片输入");
-        var key = SecretField(vision, draft.Ocr.ProtectedApiKey);
+        PasswordBox? key = null;
+        var model = ModelField(vision, draft.Ocr.Model, "需支持图片输入", endpoint, () => ProtectedSecret(key!));
+        key = SecretField(vision, draft.Ocr.ProtectedApiKey);
+        var translateImage = new CheckBox { Content = "截图翻译和剪贴板图片由模型直接翻译", IsChecked = draft.Ocr.TranslateImage, Margin = new Thickness(0, 18, 0, 0) };
+        vision.Children.Add(translateImage);
+        vision.Children.Add(Note("模型同时识别出原文，填入原文框并保存到历史。关闭后先识别文字，再交给翻译服务翻译。"));
+        vision.Children.Add(Theme.TextButton("恢复默认接口", (_, _) => {
+            endpoint.Text = BuiltinService.Endpoint; model.Text = BuiltinService.VisionModel; key!.Password = ""; key.Tag = null;
+        }).With(b => { b.HorizontalAlignment = HorizontalAlignment.Left; b.Margin = new Thickness(0, 14, 0, 0); }));
         void UpdateVisibility() {
             var value = provider.SelectedValue as string;
             windows.Visibility = value == "windows" ? Visibility.Visible : Visibility.Collapsed;
@@ -286,8 +301,8 @@ public sealed class SettingsWindow : ShellWindow
             draft.Ocr.Provider = provider.SelectedValue as string ?? "windows"; draft.Ocr.Language = language.Text.Trim();
             draft.Ocr.LocalPythonPath = custom.IsChecked == true ? python.Text.Trim() : ""; draft.Ocr.TesseractPath = path.Text.Trim(); draft.Ocr.TesseractLanguages = languages.Text.Trim();
             draft.Ocr.Endpoint = endpoint.Text.Trim(); draft.Ocr.Model = model.Text.Trim();
-            draft.Ocr.ProtectedApiKey = ProtectedSecret(key);
-            if (draft.Ocr.Provider == "vision") { ValidateEndpoint(draft.Ocr.Endpoint, "视觉 OCR"); if (string.IsNullOrWhiteSpace(draft.Ocr.Model)) throw new InvalidOperationException("请填写视觉模型名称"); }
+            draft.Ocr.ProtectedApiKey = ProtectedSecret(key!); draft.Ocr.TranslateImage = translateImage.IsChecked == true;
+            if (draft.Ocr.Provider == "vision") { ValidateEndpoint(draft.Ocr.Endpoint, "视觉模型"); if (string.IsNullOrWhiteSpace(draft.Ocr.Model)) throw new InvalidOperationException("请填写视觉模型名称"); }
             if (draft.Ocr.Provider == "rapidocr" && (custom.IsChecked == true ? !File.Exists(draft.Ocr.LocalPythonPath) : RapidOcrRuntime.InstalledPython() == null))
                 throw new InvalidOperationException("请先下载 RapidOCR 组件，或选择有效的自定义环境");
         });
@@ -307,7 +322,7 @@ public sealed class SettingsWindow : ShellWindow
         var primary = LanguagePicker(left, "主要语言", draft.PrimaryLanguage);
         var secondary = LanguagePicker(right, "次要语言", draft.SecondaryLanguage);
 
-        var keys = Section(page, "快捷键", unavailableKeys.Count > 0 ? "标为“被占用”的快捷键已被其他程序使用，关闭占用它的程序后重启译取即可恢复。" : null);
+        var keys = Section(page, "快捷键", unavailableKeys.Count > 0 ? "标为“被占用”的快捷键已被其他程序使用，关闭占用它的程序后重启" + AppInfo.Name + "即可恢复。" : null);
         var list = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         list.ColumnDefinitions.Add(new ColumnDefinition()); list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var shortcuts = HotkeyManager.All.Select(k => (HotkeyManager.Title(k), HotkeyManager.Label(k), unavailableKeys.Contains(k)))

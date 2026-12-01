@@ -6,7 +6,10 @@ using System.Text.Json;
 internal static class LoopbackChat
 {
     // Answer one synthetic chat-completion request and return its JSON for the caller's assertions.
-    public static async Task<JsonElement> RespondAsync(TcpListener listener, string contentJson)
+    public static Task<JsonElement> RespondAsync(TcpListener listener, string contentJson) => RespondAsync(listener, _ => contentJson);
+
+    // Same, with the answer chosen from the request, for concurrent requests that arrive in either order.
+    public static async Task<JsonElement> RespondAsync(TcpListener listener, Func<JsonElement, string> contentJson)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
@@ -17,7 +20,7 @@ internal static class LoopbackChat
         var body = new byte[int.Parse(length.Split(':')[1])];
         await stream.ReadExactlyAsync(body, token);
         using var request = JsonDocument.Parse(body);
-        await WriteJsonAsync(stream, "{\"choices\":[{\"message\":{\"content\":" + contentJson + "}}]}", token);
+        await WriteJsonAsync(stream, "{\"choices\":[{\"message\":{\"content\":" + contentJson(request.RootElement) + "}}]}", token);
         return request.RootElement.Clone();
     }
 

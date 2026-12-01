@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -235,6 +236,53 @@ internal static class InteractionChecks
         Check(models.SelectedItem == null, "typing another model clears the list selection");
     }
 
+    // With the vision model, an image is translated by the model itself while its text is recognized for the source box;
+    // with image translation off, the recognized text goes to the text services as before.
+    static async Task CheckImageTranslation()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
+        string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";
+        var settings = new AppSettings { SaveHistory = false,
+            Services = new() { new() { Name = "本地文本", Endpoint = endpoint, Model = "text-fixture" } },
+            Ocr = new() { Provider = "vision", Endpoint = endpoint, Model = "vision-fixture" } };
+        var window = new MainWindow(settings, desktopIntegration: false);
+        IDataObject clipboard = new DataObject(DataFormats.Bitmap, TestImages.Text());
+        window.ReadClipboard = () => clipboard;
+        var input = Field<TextBox>(window, "input");
+        var cards = Field<StackPanel>(window, "cards");
+        var clipboardButton = Find<Button>(window).Single(b => Equals(b.ToolTip, "翻译剪贴板文本或图片 (Alt+C)"));
+        static JsonElement LastMessage(JsonElement request) { var m = request.GetProperty("messages"); return m[m.GetArrayLength() - 1]; }
+        static string Prompt(JsonElement request)
+        {
+            var content = LastMessage(request).GetProperty("content");
+            return content.ValueKind == JsonValueKind.Array ? content[0].GetProperty("text").GetString()! : content.GetString()!;
+        }
+        static bool HasImage(JsonElement request) => LastMessage(request).GetProperty("content") is { ValueKind: JsonValueKind.Array } c
+            && c[1].GetProperty("image_url").GetProperty("url").GetString()!.StartsWith("data:image/png;base64,");
+        static string Answer(JsonElement request) =>
+            request.GetProperty("model").GetString() == "text-fixture" ? "\"文本服务译文\"" : Prompt(request).Contains("不要翻译") ? "\"Recognized source\"" : "\"图片模型译文\"";
+
+        var requests = new[] { LoopbackChat.RespondAsync(listener, Answer), LoopbackChat.RespondAsync(listener, Answer) };
+        Click(clipboardButton);
+        var direct = await Task.WhenAll(requests);
+        await Until(() => !Field<bool>(window, "busy"));
+        var translateRequest = direct.Single(r => !Prompt(r).Contains("不要翻译"));
+        Check(direct.All(r => r.GetProperty("model").GetString() == "vision-fixture" && HasImage(r))
+            && Prompt(translateRequest).Contains("翻译为简体中文（如果图片中的文字已经是 简体中文，则翻译为 English）"), "image translation sends the image to the vision model with the automatic target as a condition");
+        Check(Find<TextBox>(cards).Select(t => t.Text).SequenceEqual(new[] { "图片模型译文" }) && Find<TextBlock>(cards).Any(t => t.Text == "图片翻译 · vision-fixture")
+            && input.Text == "Recognized source" && !listener.Pending(), "the model's translation is shown and its transcription fills the source, without the text services");
+
+        settings.Ocr.TranslateImage = false;
+        var recognition = LoopbackChat.RespondAsync(listener, Answer);
+        Click(clipboardButton);
+        Check(Prompt(await recognition).Contains("不要翻译"), "with direct translation off the image is first transcribed");
+        var textRequest = await LoopbackChat.RespondAsync(listener, Answer);
+        await Until(() => !Field<bool>(window, "busy"));
+        Check(textRequest.GetProperty("messages")[1].GetProperty("content").GetString() == "Recognized source"
+            && Find<TextBox>(cards).Any(t => t.Text == "文本服务译文"), "then the recognized text is translated by the text services");
+        window.Close();
+    }
+
     // The view toggle cycles bilingual → source → translation and reports each choice for saving.
     static void CheckHistoryView()
     {
@@ -383,10 +431,13 @@ internal static class InteractionChecks
         await CheckHistoryWhileBusy();
         CheckHistoryView();
         await CheckServiceCopyAndModels();
-        var preferences = new SettingsWindow(new AppSettings());
+        await CheckImageTranslation();
+        var fresh = new SettingsWindow(new AppSettings());
+        Check(Equals(Find<ComboBox>(fresh).Single(b => b.SelectedValuePath == "Tag").SelectedValue, "vision"), "new configuration defaults to the vision model");
+        var preferences = new SettingsWindow(new AppSettings { Ocr = new() { Provider = "windows" } });
         preferences.SelectVerificationTab(1);
         var provider = Find<ComboBox>(preferences).Single(b => b.SelectedValuePath == "Tag");
-        Check(Equals(provider.SelectedValue, "windows"), "new configuration defaults to Windows OCR");
+        Check(Equals(provider.SelectedValue, "windows"), "a saved Windows OCR choice is kept");
         Click(Find<Button>(preferences).Single(b => Equals(b.Content, "设置 RapidOCR")));
         Check(Equals(provider.SelectedValue, "rapidocr"), "Windows OCR page opens RapidOCR setup");
         if (RapidOcrRuntime.InstalledPython() != null) {

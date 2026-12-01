@@ -10,7 +10,7 @@ public static class Program
     public static int Main()
     {
         using var mutex = new Mutex(true, "Local\\YiQu.Desktop", out bool created);
-        if (!created) { MessageBox.Show("译取已在运行，可按 Alt+E 打开。", "译取"); return 0; }
+        if (!created) { MessageBox.Show(AppInfo.Name + "已在运行，可按 Alt+E 打开。", AppInfo.Name); return 0; }
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         try {
             // App-level resources also cover popups such as tooltips and combo box drop-downs.
@@ -18,7 +18,7 @@ public static class Program
             app.Run(new MainWindow(SettingsStore.Load()));
             return 0;
         } catch (Exception ex) {
-            MessageBox.Show("启动失败：" + ex.Message, "译取", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show("启动失败：" + ex.Message, AppInfo.Name, MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
     }

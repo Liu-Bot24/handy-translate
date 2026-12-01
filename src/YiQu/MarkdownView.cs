@@ -258,7 +258,7 @@ public static class MarkdownView
         link.RequestNavigate += (_, e) => {
             e.Handled = true;
             try { Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); }
-            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { MessageBox.Show("无法打开链接：" + ex.Message, "译取"); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { MessageBox.Show("无法打开链接：" + ex.Message, AppInfo.Name); }
         };
         return link;
     }

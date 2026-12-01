@@ -106,6 +106,14 @@ internal static class SelfChecks
             Check(ocr.Text == "Line 1\nLine 2", "vision OCR joins content parts");
             await server;
 
+            server = Serve("\" 图片译文 \"", request => {
+                var content = request.GetProperty("messages")[0].GetProperty("content");
+                Check(content[0].GetProperty("text").GetString()!.StartsWith("请将图片中的文本翻译为English，") && content[1].GetProperty("image_url").GetProperty("url").GetString()!.StartsWith("data:image/png;base64,")
+                    && request.GetProperty("model").GetString() == "test", "image translation asks the vision model for the target language");
+            });
+            Check(await OcrEngine.TranslateImageAsync(new byte[] { 1 }, "English", new OcrSettings { Endpoint = endpoint, Model = "test" }, CancellationToken.None) == "图片译文", "image translation returns the model's text");
+            await server;
+
             var timed = new List<TranslationResult>();
             server = Serve("\"好\"", _ => { });
             await TranslationEngine.TranslateAsync("Good", "简体中文", new[] { new TranslationService { Endpoint = endpoint, Model = "test" } }, timed.Add, CancellationToken.None);
@@ -123,6 +131,17 @@ internal static class SelfChecks
             await listing;
         } finally { listener.Stop(); }
 
+        static byte[] Png(int width, int height)
+        {
+            var bitmap = System.Windows.Media.Imaging.BitmapSource.Create(width, height, 96, 96, System.Windows.Media.PixelFormats.Gray8, null, new byte[width * height], width);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder(); encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+            using var stream = new MemoryStream(); encoder.Save(stream); return stream.ToArray();
+        }
+        static int Edge(byte[] png) { var frame = System.Windows.Media.Imaging.BitmapFrame.Create(new MemoryStream(png)); return Math.Max(frame.PixelWidth, frame.PixelHeight); }
+        var small = Png(1200, 40);
+        Check(ReferenceEquals(OcrEngine.LimitSize(small), small) && Edge(OcrEngine.LimitSize(Png(40, 3200))) == OcrEngine.MaxVisionEdge
+            && OcrEngine.LimitSize(new byte[] { 1 }) is [1], "images for the vision model are downscaled only when larger than the limit");
+
         Check(ChatApi.ModelsEndpoint("https://api.example.com/v1/chat/completions").ToString() == "https://api.example.com/v1/models"
             && ChatApi.ModelsEndpoint("https://x.example/api/paas/v4/chat/completions/").ToString() == "https://x.example/api/paas/v4/models", "model list address derived from the chat endpoint");
         bool unmapped = false;
@@ -136,7 +155,26 @@ internal static class SelfChecks
         Check(cancellation, "cancellation propagates");
 
         var failed = new List<TranslationResult>();
-        await TranslationEngine.TranslateAsync("hello", "中文", new[] { new TranslationService { Endpoint = "https://example.invalid/v1/chat/completions" } }, failed.Add, CancellationToken.None);
-        Check(failed.Count == 1 && failed[0].Error == "未填写 API Key" && failed[0].ElapsedMs != null, "missing key produces explicit failure without network");
+        await TranslationEngine.TranslateAsync("hello", "中文", new[] { new TranslationService { Endpoint = "http://example.com/v1/chat/completions" } }, failed.Add, CancellationToken.None);
+        Check(failed.Count == 1 && failed[0].Error == "接口地址需使用 HTTPS（本机服务可用 HTTP）" && failed[0].ElapsedMs != null, "an invalid endpoint fails without network, with its duration");
+        Check(ChatApi.Failure(System.Net.HttpStatusCode.Unauthorized).Contains("API Key") && ChatApi.Failure((System.Net.HttpStatusCode)429).Contains("过于频繁")
+            && ChatApi.Failure(System.Net.HttpStatusCode.GatewayTimeout).Contains("暂时不可用"), "keyless services that need a key, rate limits and gateway timeouts are explained");
+
+        var fresh = new AppSettings();
+        Check(fresh.Services is [{ Name: BuiltinService.Name, Endpoint: BuiltinService.Endpoint, Model: BuiltinService.TextModel, ProtectedApiKey: "" }]
+            && fresh.Ocr is { Provider: "vision", Endpoint: BuiltinService.Endpoint, Model: BuiltinService.VisionModel, TranslateImage: true }, "a new configuration uses the built-in Bilibili service for text and images");
+        var old = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(new AppSettings()))!;
+        old.Ocr = new OcrSettings { Provider = "rapidocr", Endpoint = "", Model = "" };
+        string oldJson = JsonSerializer.Serialize(old).Replace(",\"TranslateImage\":true", "");
+        if (SettingsStore.DataDirectory == SettingsStore.DirectoryPath) throw new Exception("self-test must run against a temporary data directory");
+        Directory.CreateDirectory(SettingsStore.DataDirectory);
+        File.WriteAllText(SettingsStore.FilePath, oldJson);
+        var migrated = SettingsStore.Load();
+        old.Ocr = new OcrSettings { Provider = "vision", Endpoint = "https://ocr.example/v1/chat/completions", Model = "custom" };
+        File.WriteAllText(SettingsStore.FilePath, JsonSerializer.Serialize(old));
+        var custom2 = SettingsStore.Load();
+        File.Delete(SettingsStore.FilePath);
+        Check(!oldJson.Contains("TranslateImage") && migrated.Ocr is { Provider: "rapidocr", Endpoint: BuiltinService.Endpoint, Model: BuiltinService.VisionModel, TranslateImage: true }
+            && custom2.Ocr is { Endpoint: "https://ocr.example/v1/chat/completions", Model: "custom" }, "older settings keep their OCR choice and get the built-in vision model only where none was set");
     }
 }

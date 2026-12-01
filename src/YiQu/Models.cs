@@ -18,21 +18,42 @@ public sealed class TranslationService
     public string SystemPrompt { get; set; } = DefaultPrompt;
 }
 
+/// <summary>The name users see. Program files, the data folder and the installer id keep "YiQu" so upgrades find them.</summary>
+public static class AppInfo
+{
+    public const string Name = "译取";
+}
+
+/// <summary>
+/// Bilibili's free public Index-Translate API (OpenAI-compatible, no key needed), used as the out-of-the-box service.
+/// Only the 35B-A3B model accepts images there; the 9B model is the faster text model.
+/// </summary>
+public static class BuiltinService
+{
+    public const string Name = "哔哩哔哩翻译";
+    public const string Endpoint = "https://index-translate.bilibili.com/v1/chat/completions";
+    public const string TextModel = "Index-Translate-9B";
+    public const string VisionModel = "Index-Translate-35B-A3B";
+    public static TranslationService Create() => new() { Name = Name, Endpoint = Endpoint, Model = TextModel };
+}
+
 public sealed class OcrSettings
 {
-    public string Provider { get; set; } = "windows"; // windows, rapidocr, tesseract, vision
+    public string Provider { get; set; } = "vision"; // vision, windows, rapidocr, tesseract
     public string Language { get; set; } = "zh-Hans";
     public string LocalPythonPath { get; set; } = ""; // Empty: the downloaded RapidOCR component. Otherwise a custom python.exe.
     public string TesseractPath { get; set; } = "tesseract.exe";
     public string TesseractLanguages { get; set; } = "chi_sim+eng";
-    public string Endpoint { get; set; } = "";
-    public string Model { get; set; } = "";
+    public string Endpoint { get; set; } = BuiltinService.Endpoint;
+    public string Model { get; set; } = BuiltinService.VisionModel;
     public string ProtectedApiKey { get; set; } = "";
+    /// <summary>With the vision model, screenshot and clipboard-image translation send the image itself to the model.</summary>
+    public bool TranslateImage { get; set; } = true;
 }
 
 public sealed class AppSettings
 {
-    public List<TranslationService> Services { get; set; } = new() { new() };
+    public List<TranslationService> Services { get; set; } = new() { BuiltinService.Create() };
     public OcrSettings Ocr { get; set; } = new();
     public string PrimaryLanguage { get; set; } = "简体中文";
     public string SecondaryLanguage { get; set; } = "English";

@@ -47,6 +47,10 @@ public static class SettingsStore
             if (service.SystemPrompt == TranslationService.PreviousDefaultPrompt) service.SystemPrompt = TranslationService.DefaultPrompt;
         // 1.0.0 stored the downloaded component's full path, which breaks when the component is reinstalled elsewhere.
         if (RapidOcrRuntime.IsBundledPath(settings.Ocr.LocalPythonPath)) settings.Ocr.LocalPythonPath = "";
+        // Before 1.1.0 the vision model had no default; an untouched one now points at the built-in service.
+        if (settings.Ocr.Endpoint.Length == 0 && settings.Ocr.Model.Length == 0 && settings.Ocr.ProtectedApiKey.Length == 0) {
+            settings.Ocr.Endpoint = BuiltinService.Endpoint; settings.Ocr.Model = BuiltinService.VisionModel;
+        }
         return settings;
     }
 
@@ -134,17 +138,24 @@ public static class ChatApi
         return uri;
     }
 
+    /// <summary>Explains a failed status; services without keys (such as the built-in one) are allowed, so 401/403 point at the key.</summary>
+    internal static string Failure(System.Net.HttpStatusCode status, string action = "请求") => (int)status switch {
+        401 or 403 => $"{action}失败（HTTP {(int)status}），请填写或检查 API Key",
+        429 => $"{action}过于频繁（HTTP 429），请稍后再试",
+        502 or 503 or 504 => $"服务暂时不可用（HTTP {(int)status}），请稍后再试",
+        _ => $"{action}失败（HTTP {(int)status}），请检查 API Key、模型或余额"
+    };
+
     /// <summary>Posts <paramref name="body"/> and returns the first choice's text (empty when the model returned none).</summary>
     public static async Task<string> CompleteAsync(string endpoint, string protectedKey, object body, CancellationToken token)
     {
         var uri = ValidateEndpoint(endpoint);
         string key = Secrets.Unprotect(protectedKey);
-        if (string.IsNullOrWhiteSpace(key) && !uri.IsLoopback) throw new InvalidOperationException("未填写 API Key");
         using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
         if (!string.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         try {
             using var response = await Client.SendAsync(request, token);
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"请求失败（HTTP {(int)response.StatusCode}），请检查 API Key、模型或余额");
+            if (!response.IsSuccessStatusCode) throw new InvalidOperationException(Failure(response.StatusCode));
             if (response.Content.Headers.ContentLength > MaxResponseBytes) throw new InvalidOperationException("响应内容过大");
             await using var stream = await response.Content.ReadAsStreamAsync(token);
             using var json = await JsonDocument.ParseAsync(stream, cancellationToken: token);
@@ -178,7 +189,6 @@ public static class ChatApi
         const int MaxListBytes = 32 * 1024 * 1024; // Aggregators list hundreds of models with descriptions.
         var uri = ModelsEndpoint(endpoint);
         string key = Secrets.Unprotect(protectedKey);
-        if (string.IsNullOrWhiteSpace(key) && !uri.IsLoopback) throw new InvalidOperationException("未填写 API Key");
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (!string.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         // The client timeout stops at the headers when the body is streamed, so the whole read gets its own limit.
@@ -187,7 +197,7 @@ public static class ChatApi
         var outer = token; token = timeout.Token;
         try {
             using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"读取模型列表失败（HTTP {(int)response.StatusCode}），请检查 API Key 和接口地址");
+            if (!response.IsSuccessStatusCode) throw new InvalidOperationException(Failure(response.StatusCode, "读取模型列表"));
             if (response.Content.Headers.ContentLength > MaxListBytes) throw new InvalidOperationException("模型列表过大");
             await using var stream = await response.Content.ReadAsStreamAsync(token);
             using var buffer = new MemoryStream();

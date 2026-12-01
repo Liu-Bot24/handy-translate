@@ -191,7 +191,7 @@ public static class RapidOcrRuntime
     static async Task VerifyAsync(string python, CancellationToken token)
     {
         string script = Path.Combine(AppContext.BaseDirectory, "ocr_local.py");
-        if (!File.Exists(script)) throw new InvalidOperationException("缺少识别组件脚本，请重新安装译取");
+        if (!File.Exists(script)) throw new InvalidOperationException("缺少识别组件脚本，请重新安装" + AppInfo.Name);
         var start = new ProcessStartInfo(python) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         start.ArgumentList.Add("-I"); start.ArgumentList.Add(script); start.ArgumentList.Add("--prepare");
         using var process = Process.Start(start) ?? throw new InvalidOperationException("无法启动识别组件");

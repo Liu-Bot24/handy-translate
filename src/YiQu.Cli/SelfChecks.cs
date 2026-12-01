@@ -56,6 +56,11 @@ internal static class SelfChecks
         Check(MarkdownView.SourceOffset(markdown, "alpha beta ") == markdown.IndexOf("gamma"), "preview position after a space skips closing markup");
         Check(MarkdownView.SourceOffset(markdown, "alpha beta gamma\r\n") == markdown.IndexOf("- item"), "preview position at a line start maps to that line");
         Check(MarkdownView.SourceOffset(markdown, "☐ alpha") == 0, "unrendered characters do not move the source position");
+        string Plain(string md) => MarkdownView.PlainText(md).Trim();
+        Check(Plain("**截图：**新增的27张") == "截图：新增的27张" && Plain("- **可能的广告请求：**每条") == "可能的广告请求：每条"
+            && Plain("见**「设置」**页") == "见「设置」页" && Plain("*注：*以下") == "注：以下", "bold and italic next to Chinese punctuation rendered");
+        Check(Plain("**A correction to last round:** I said") == "A correction to last round: I said" && Plain("2 * 3 * 4") == "2 * 3 * 4"
+            && Plain("** 不加粗 **") == "** 不加粗 **" && Plain("等待 10~20 秒") == "等待 10~20 秒", "English emphasis and literal asterisks unchanged");
 
         string historyFile = Path.Combine(Path.GetTempPath(), "YiQu-history-test-" + Guid.NewGuid().ToString("N") + ".json");
         HistoryStore.PathOverride = historyFile;

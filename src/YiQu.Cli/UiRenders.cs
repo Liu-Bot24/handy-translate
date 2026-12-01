@@ -39,7 +39,7 @@ internal static class UiRenders
         markdownSettings.MarkdownSource = markdownSettings.MarkdownResults = true;
         const string markdownSource = "## Release notes\n- **Faster** startup, *smaller* package\n- Press `Ctrl+Enter` to translate";
         var markdownResults = new List<TranslationResult> {
-            new("翻译服务 A（示例）", "## 更新说明\n\n1. **启动更快**，*安装包更小*\n2. 按 `Ctrl+Enter` 翻译，等待 10~20 秒\n   - 嵌套项 ~~已删除~~\n\n> 引用：保持专注。\n\n| 快捷键 | 功能 |\n| --- | :---: |\n| Alt+Q | 划词翻译 |\n| Alt+W | 截图翻译 |\n\n```\ncode block 代码\n```\n\n详见 [文档](https://example.com/docs)。"),
+            new("翻译服务 A（示例）", "## 更新说明\n\n**说明：**以下为示例。\n\n1. **启动更快**，*安装包更小*\n2. 按 `Ctrl+Enter` 翻译，等待 10~20 秒\n   - 嵌套项 ~~已删除~~\n\n> 引用：保持专注。\n\n| 快捷键 | 功能 |\n| --- | :---: |\n| Alt+Q | 划词翻译 |\n| Alt+W | 截图翻译 |\n\n```\ncode block 代码\n```\n\n详见 [文档](https://example.com/docs)。"),
             new("翻译服务 B（示例）", "第一行\n第二行（单个换行保留）")
         };
         var markdownEntries = new List<HistoryEntry> { new() { Time = entries[0].Time, Source = markdownSource, Target = "简体中文", Results = markdownResults } };

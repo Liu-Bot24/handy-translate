@@ -9,6 +9,7 @@ using Markdig;
 using Markdig.Extensions.EmphasisExtras;
 using Markdig.Extensions.Tables;
 using Markdig.Extensions.TaskLists;
+using Markdig.Parsers.Inlines;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 using Block = System.Windows.Documents.Block;
@@ -26,8 +27,15 @@ namespace YiQu;
 public static class MarkdownView
 {
     // Single newlines stay line breaks, as in the plain-text view. Only "~~" is strikethrough, so "10~20" stays literal.
-    static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
-        .UsePipeTables().UseEmphasisExtras(EmphasisExtraOptions.Strikethrough).UseTaskLists().UseAutoLinks().UseSoftlineBreakAsHardlineBreak().Build();
+    static readonly MarkdownPipeline Pipeline = BuildPipeline();
+    static MarkdownPipeline BuildPipeline()
+    {
+        var builder = new MarkdownPipelineBuilder()
+            .UsePipeTables().UseEmphasisExtras(EmphasisExtraOptions.Strikethrough).UseTaskLists().UseAutoLinks().UseSoftlineBreakAsHardlineBreak();
+        // Chinese text puts "**" between full-width punctuation and a character ("**说明：**正文"), which plain CommonMark leaves unrendered.
+        builder.InlineParsers.FindExact<EmphasisInlineParser>()!.CjkFriendlyEmphasis = true;
+        return builder.Build();
+    }
     static readonly FontFamily Mono = new("Cascadia Mono, Consolas, Microsoft YaHei UI");
 
     public static RichTextBox Create(double fontSize) => new RichTextBox { FontSize = fontSize }.Styled("ReadOnlyRich");

@@ -54,7 +54,7 @@ internal static class RegressionProperties
     static void OcrGaps()
     {
         var joined = new[] { "字", "㐀", "カ", "な", "。", "：" };
-        var boundaries = joined.Concat(new[] { "", "A", "1", "한", "🙂" }).ToArray();
+        var boundaries = joined.Concat(new[] { "", "A", "1", "한", "🙂", "Ａ", "ｚ", "ﾡ", "ￜ" }).ToArray();
         foreach (var left in boundaries)
         foreach (var right in boundaries)
         foreach (var gap in new[] { " ", "\t", " \t　", "\n", "\r\n", " \n ", "\u00A0" }) {

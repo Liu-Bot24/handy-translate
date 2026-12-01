@@ -53,8 +53,9 @@ public static class OcrEngine
 
     // Chinese and Japanese are written without spaces; Windows OCR (and Tesseract) put one between every character.
     // Korean is not included because it separates words with spaces.
+    // Fullwidth Latin and halfwidth Hangul retain the word spacing of their ordinary forms.
     // U+3000 is a removable gap, never an endpoint that can turn trailing whitespace into an interior gap.
-    private const string Cjk = @"\p{IsCJKUnifiedIdeographs}\p{IsCJKUnifiedIdeographsExtensionA}\p{IsHiragana}\p{IsKatakana}\u3001-\u303F\p{IsHalfwidthandFullwidthForms}";
+    private const string Cjk = @"\p{IsCJKUnifiedIdeographs}\p{IsCJKUnifiedIdeographsExtensionA}\p{IsHiragana}\p{IsKatakana}\u3001-\u303F\p{IsHalfwidthandFullwidthForms}-[\uFF21-\uFF3A\uFF41-\uFF5A\uFFA0-\uFFDC]";
     private static readonly Regex CjkGap = new($"(?<=[{Cjk}])[ \\t\\u3000]+(?=[{Cjk}])", RegexOptions.Compiled);
 
     /// <summary>Removes spaces between two CJK characters; spaces next to Latin text and line breaks stay.</summary>

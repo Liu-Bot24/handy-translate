@@ -28,8 +28,8 @@ internal static class UiRenders
         };
         const string source = "Good tools should make everyday work easier.\nSelect a sentence, press a shortcut, and keep your focus.";
         var results = new List<TranslationResult> {
-            new("翻译服务 A（示例）", "好用的工具应该让日常工作更轻松。\n选中一句话，按下快捷键，继续专注当前任务。"),
-            new("翻译服务 B（示例）", "好的工具能简化日常工作。\n只需选中文字、按下快捷键，就能在不中断思路的情况下获得翻译。")
+            new("翻译服务 A（示例）", "好用的工具应该让日常工作更轻松。\n选中一句话，按下快捷键，继续专注当前任务。") { ElapsedMs = 842 },
+            new("翻译服务 B（示例）", "好的工具能简化日常工作。\n只需选中文字、按下快捷键，就能在不中断思路的情况下获得翻译。") { ElapsedMs = 1537 }
         };
         var entries = new List<HistoryEntry> {
             new() { Time = new DateTimeOffset(2026, 10, 21, 14, 30, 0, TimeSpan.FromHours(8)), Source = source, Target = "简体中文", Results = results, Favorite = true },
@@ -77,6 +77,7 @@ internal static class UiRenders
         Save(Home(settings, source, Array.Empty<TranslationResult>(), busy: true), "main-busy.png", 820, 660);
         Save(Home(settings, "Example text for failure rendering.", new[] { new TranslationResult("失败状态示例", "", "无法连接服务，请检查网络和接口地址") }), "main-error.png", 820, 660);
         Save(Settings(settings, 2), "settings-general.png", 860, 720);
+        Save(Settings(settings, 0), "settings-services-actions.png", 860, 1040);
         var conflict = new SettingsWindow(settings, new[] { Hotkey.Selection, Hotkey.Clipboard }); conflict.SelectVerificationTab(2);
         Save(conflict, "settings-general-conflict.png", 860, 900);
         Save(new HistoryWindow(_ => { }, new List<HistoryEntry>()), "history-empty.png", 920, 620);

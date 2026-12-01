@@ -185,7 +185,54 @@ internal static class InteractionChecks
             Call(window, "ShowHistory");
             await inspected.Task;
             Check(Field<TextBlock>(window, "status").Text == "", "opening history while busy shows no wait message");
+
+            window.SetVerificationContent("running", new List<TranslationResult>(), "正在翻译…", busyState: true);
+            var settingsInspected = new TaskCompletionSource();
+            _ = window.Dispatcher.BeginInvoke(() => {
+                var open = window.OwnedWindows.OfType<SettingsWindow>().ToArray();
+                try {
+                    Call(window, "ShowSettings"); // A second request, as from the tray menu, reuses the open window.
+                    Check(open.Length == 1 && open[0].IsVisible && window.OwnedWindows.OfType<SettingsWindow>().Count() == 1, "settings open while a task runs, only once");
+                    settingsInspected.SetResult();
+                } catch (Exception ex) { settingsInspected.SetException(ex); }
+                finally { foreach (var w in open) w.DialogResult = false; }
+            }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Call(window, "ShowSettings");
+            await settingsInspected.Task;
+            Check(Field<TextBlock>(window, "status").Text == "正在翻译…" && Field<bool>(window, "busy"), "opening settings while busy keeps the task and its status");
         } finally { window.Close(); HistoryStore.PathOverride = null; File.Delete(file); }
+    }
+
+    // Copying a service keeps everything as entered; reading models fills the model field from the service's list.
+    static async Task CheckServiceCopyAndModels()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
+        string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";
+        var original = new TranslationService { Name = "接口甲", Endpoint = endpoint, Model = "model-a", ProtectedApiKey = Secrets.Protect("test-only-key"), SystemPrompt = "custom {target}" };
+        var preferences = new SettingsWindow(new AppSettings { Services = new() { original } });
+        var draft = Field<AppSettings>(preferences, "draft");
+        var panels = Field<StackPanel>(preferences, "servicePanels");
+        Button Labeled(DependencyObject root, string label) => Find<Button>(root).Single(b => b.Content is StackPanel p && p.Children.OfType<TextBlock>().Any(t => t.Text == label));
+        TextBox ModelBox(DependencyObject root) => Find<TextBox>(root).Single(t => Equals(t.Tag, "例如 example-model"));
+
+        Click(Labeled(panels.Children[0], "复制服务"));
+        var copy = draft.Services[^1];
+        var copyPanel = (Expander)panels.Children[1];
+        Check(panels.Children.Count == 2 && draft.Services.Count == 2 && copy.Name == "接口甲 副本" && copy.Endpoint == endpoint && copy.Model == "model-a"
+            && copy.SystemPrompt == "custom {target}" && Secrets.Unprotect(copy.ProtectedApiKey) == "test-only-key" && copy.Id != original.Id, "copying a service keeps its endpoint, key, model and prompt");
+        Check(copyPanel.IsExpanded && Find<PasswordBox>(copyPanel).Single().Password == "test-only-key", "the copy opens below the original with the key filled in");
+
+        var listing = LoopbackChat.RespondGetAsync(listener, "{\"data\":[{\"id\":\"model-b\"},{\"id\":\"model-a\"}]}");
+        Click(Labeled(copyPanel, "读取模型"));
+        string head = await listing;
+        var models = Find<ComboBox>(copyPanel).Single(c => Equals(c.ToolTip, "选择后填入上方的模型"));
+        await Until(() => models.Visibility == Visibility.Visible);
+        Check(head.StartsWith("GET /v1/models ") && head.Contains("Bearer test-only-key") && models.Items.Cast<string>().SequenceEqual(new[] { "model-a", "model-b" })
+            && Equals(models.SelectedItem, "model-a"), "reading models lists them with the current model selected");
+        models.SelectedItem = "model-b";
+        Check(ModelBox(copyPanel).Text == "model-b" && ModelBox(panels.Children[0]).Text == "model-a", "choosing a listed model fills only that service's model");
+        ModelBox(copyPanel).Text = "typed";
+        Check(models.SelectedItem == null, "typing another model clears the list selection");
     }
 
     // The view toggle cycles bilingual → source → translation and reports each choice for saving.
@@ -241,6 +288,7 @@ internal static class InteractionChecks
         Check(await request == "Clipboard translation fixture", "clipboard click submits fresh text without a second click");
         await Until(() => !Field<bool>(window, "busy"));
         Check(Find<TextBox>(cards).Any(b => b.Text == "本地测试译文"), "clipboard translation displays the response");
+        Check(Find<TextBlock>(cards).Any(t => t.Text.EndsWith(" ms") && long.TryParse(t.Text[..^3], out _)), "the result card shows how long the service took");
         Click(clipboardButton);
         using (var pending = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5))) {
             var cancel = Field<Button>(window, "cancel");
@@ -334,6 +382,7 @@ internal static class InteractionChecks
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();
         CheckHistoryView();
+        await CheckServiceCopyAndModels();
         var preferences = new SettingsWindow(new AppSettings());
         preferences.SelectVerificationTab(1);
         var provider = Find<ComboBox>(preferences).Single(b => b.SelectedValuePath == "Tag");

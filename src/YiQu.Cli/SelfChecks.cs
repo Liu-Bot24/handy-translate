@@ -105,7 +105,29 @@ internal static class SelfChecks
             var ocr = await OcrEngine.RecognizeAsync(new byte[] { 1 }, new OcrSettings { Provider = "vision", Endpoint = endpoint, Model = "test" }, CancellationToken.None);
             Check(ocr.Text == "Line 1\nLine 2", "vision OCR joins content parts");
             await server;
+
+            var timed = new List<TranslationResult>();
+            server = Serve("\"好\"", _ => { });
+            await TranslationEngine.TranslateAsync("Good", "简体中文", new[] { new TranslationService { Endpoint = endpoint, Model = "test" } }, timed.Add, CancellationToken.None);
+            await server;
+            Check(timed is [{ Error: null, ElapsedMs: >= 0 }] && !JsonSerializer.Serialize(timed[0]).Contains("ElapsedMs"), "each result carries its duration, which history does not store");
+
+            var listing = LoopbackChat.RespondGetAsync(listener, "{\"object\":\"list\",\"data\":[{\"id\":\"zeta\"},{\"id\":\"Alpha\"},{\"id\":\"zeta\"},{\"name\":\"no-id\"}]}");
+            var listed = await ChatApi.ListModelsAsync(endpoint, Secrets.Protect("test-only-key"), CancellationToken.None);
+            string head = await listing;
+            Check(listed.SequenceEqual(new[] { "Alpha", "zeta" }) && head.StartsWith("GET /v1/models HTTP/1.1") && head.Contains("Authorization: Bearer test-only-key"),
+                "model list read from the endpoint's /models with the key, sorted and deduplicated");
+            listing = LoopbackChat.RespondGetAsync(listener, "{\"data\":[]}");
+            try { await ChatApi.ListModelsAsync(endpoint, "", CancellationToken.None); throw new Exception("empty model list accepted"); }
+            catch (InvalidOperationException ex) { Check(ex.Message == "服务没有返回可用模型", "an empty model list is reported"); }
+            await listing;
         } finally { listener.Stop(); }
+
+        Check(ChatApi.ModelsEndpoint("https://api.example.com/v1/chat/completions").ToString() == "https://api.example.com/v1/models"
+            && ChatApi.ModelsEndpoint("https://x.example/api/paas/v4/chat/completions/").ToString() == "https://x.example/api/paas/v4/models", "model list address derived from the chat endpoint");
+        bool unmapped = false;
+        try { ChatApi.ModelsEndpoint("https://api.example.com/v1/responses"); } catch (ArgumentException) { unmapped = true; }
+        Check(unmapped, "endpoints without /chat/completions are not guessed");
 
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
         bool cancellation = false;
@@ -115,6 +137,6 @@ internal static class SelfChecks
 
         var failed = new List<TranslationResult>();
         await TranslationEngine.TranslateAsync("hello", "中文", new[] { new TranslationService { Endpoint = "https://example.invalid/v1/chat/completions" } }, failed.Add, CancellationToken.None);
-        Check(failed.Count == 1 && failed[0].Error == "未填写 API Key", "missing key produces explicit failure without network");
+        Check(failed.Count == 1 && failed[0].Error == "未填写 API Key" && failed[0].ElapsedMs != null, "missing key produces explicit failure without network");
     }
 }

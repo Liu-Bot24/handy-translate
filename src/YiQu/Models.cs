@@ -55,7 +55,11 @@ public static class Languages
     public static readonly string[] Common = { "简体中文", "繁體中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español", "Русский", "Português", "Italiano" };
 }
 
-public sealed record TranslationResult(string ServiceName, string Text, string? Error = null);
+public sealed record TranslationResult(string ServiceName, string Text, string? Error = null)
+{
+    /// <summary>How long the service took to answer; shown on the result card, not stored in history.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public long? ElapsedMs { get; init; }
+}
 public sealed record OcrLine(string Text, double X, double Y, double Width, double Height);
 public sealed record OcrResult(string Text, IReadOnlyList<OcrLine> Lines, string Provider);
 

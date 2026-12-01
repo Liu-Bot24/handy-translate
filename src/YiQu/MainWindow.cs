@@ -138,7 +138,9 @@ public sealed class MainWindow : ShellWindow
     }
 
     /// <summary>Card header: marker and title on the left, icon controls on the right.</summary>
-    static DockPanel Header(UIElement marker, string title, string titleBrush, params UIElement[] controls)
+    static DockPanel Header(UIElement marker, string title, string titleBrush, params UIElement[] controls) => Header(marker, title, titleBrush, null, controls);
+    /// <param name="note">Faint text right after the title, such as the time a service took.</param>
+    static DockPanel Header(UIElement marker, string title, string titleBrush, string? note, params UIElement[] controls)
     {
         var header = new DockPanel();
         if (controls.Length > 0) {
@@ -149,6 +151,7 @@ public sealed class MainWindow : ShellWindow
         var label = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         label.Children.Add(marker);
         label.Children.Add(Theme.Text(title, 12.5, titleBrush, FontWeights.SemiBold).With(t => { t.Margin = new Thickness(8, 0, 0, 0); t.VerticalAlignment = VerticalAlignment.Center; t.TextTrimming = TextTrimming.CharacterEllipsis; t.TextWrapping = TextWrapping.NoWrap; }));
+        if (note != null) label.Children.Add(Theme.Text(note, 12, "TextFaint").With(t => { t.Margin = new Thickness(10, 0, 0, 0); t.VerticalAlignment = VerticalAlignment.Center; t.TextWrapping = TextWrapping.NoWrap; }));
         header.Children.Add(label);
         return header;
     }
@@ -416,7 +419,8 @@ public sealed class MainWindow : ShellWindow
             : glyph != null ? Theme.Glyph(glyph, 13, "AccentText")
             : Theme.ServiceDot(result.ServiceName);
         var panel = new DockPanel();
-        var header = Header(marker, result.ServiceName, failed ? "Danger" : "TextMuted", controls.ToArray());
+        string? elapsed = result.ElapsedMs is long ms ? $"{ms} ms" : null;
+        var header = Header(marker, result.ServiceName, failed ? "Danger" : "TextMuted", elapsed, controls.ToArray());
         header.Margin = new Thickness(0, 0, 0, 8);
         DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
         if (failed) panel.Children.Add(MarkdownView.PassWheel(new TextBox { Text = result.Error!, FontSize = 13.5 }.Styled("ReadOnlyText").Ref(ForegroundProperty, "Danger")));
@@ -471,12 +475,20 @@ public sealed class MainWindow : ShellWindow
         SetStatus(message);
         if (busyState) SetBusy(true);
     }
+    /// <summary>
+    /// Settings can be changed while a task runs: the running task keeps the services it started with,
+    /// and the OCR warm-up waits for a running recognition to release the worker.
+    /// </summary>
     void ShowSettings()
     {
         ShowApp();
-        if (busy) { SetStatus("请等待当前任务完成"); return; }
+        if (OwnedWindows.OfType<SettingsWindow>().FirstOrDefault() is { } open) { open.Activate(); return; }
         var window = new SettingsWindow(settings, hotkeys?.Failed) { Owner = this };
-        if (window.ShowDialog() == true && window.Result != null) { settings = window.Result; SetStatus("设置已保存"); _ = WarmUpOcrAsync(); }
+        if (window.ShowDialog() == true && window.Result != null) {
+            settings = window.Result;
+            if (!busy) SetStatus("设置已保存"); // A running task's status stays until it reports its own outcome.
+            _ = WarmUpOcrAsync();
+        }
     }
     /// <summary>History can be browsed while a task runs; only reusing a source waits for the task to finish.</summary>
     void ShowHistory()

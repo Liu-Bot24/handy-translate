@@ -20,6 +20,7 @@ public sealed class SettingsWindow : ShellWindow
     readonly Button save;
     readonly IReadOnlyCollection<Hotkey> unavailableKeys;
     CancellationTokenSource? download;
+    readonly CancellationTokenSource lifetime = new(); // Stops model list requests when the window closes.
     public AppSettings? Result { get; private set; }
     /// <param name="unavailableKeys">Global shortcuts that could not be registered because another program holds them.</param>
     public SettingsWindow(AppSettings current, IReadOnlyCollection<Hotkey>? unavailableKeys = null) : base("设置", dialog: true)
@@ -51,7 +52,7 @@ public sealed class SettingsWindow : ShellWindow
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconTranslate, "翻译服务"), Content = Scroll(translations) });
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconScan, "文字识别 OCR"), Content = Scroll(BuildOcr()) });
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconSettings, "常规"), Content = Scroll(BuildGeneral()) });
-        Closing += (_, _) => download?.Cancel();
+        Closing += (_, _) => { download?.Cancel(); lifetime.Cancel(); };
     }
     internal void SelectVerificationTab(int index)
     {
@@ -117,14 +118,42 @@ public sealed class SettingsWindow : ShellWindow
         panel.Children.Add(password); return password;
     }
     static string ProtectedSecret(PasswordBox box) => box.Tag is string original ? original : (string.IsNullOrEmpty(box.Password) ? "" : Secrets.Protect(box.Password));
-    void AddService(TranslationService service, bool expand = false)
+    void AddService(TranslationService service, bool expand = false, int? position = null)
     {
         var panel = new StackPanel();
         var enabled = new CheckBox { Content = "启用", IsChecked = service.Enabled, Margin = new Thickness(0, 12, 0, 2) }; panel.Children.Add(enabled);
         var name = Field(panel, "名称", service.Name, hint: "例如 我的翻译服务");
         var endpoint = Field(panel, "接口地址", service.Endpoint, hint: "https://api.example.com/v1/chat/completions");
         var model = Field(panel, "模型", service.Model, hint: "例如 example-model");
+        // The model box shares its row with a button that reads the service's model list into a dropdown below.
+        int modelIndex = panel.Children.IndexOf(model);
+        panel.Children.RemoveAt(modelIndex);
+        var modelRow = new DockPanel();
+        var fetch = new Button { Content = Theme.IconText(Theme.IconRefresh, "读取模型", 13), Margin = new Thickness(8, 0, 0, 0), MinWidth = 104, ToolTip = "从接口读取可用模型" };
+        DockPanel.SetDock(fetch, Dock.Right); modelRow.Children.Add(fetch); modelRow.Children.Add(model);
+        panel.Children.Insert(modelIndex, modelRow);
+        var models = new ComboBox { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed, MaxDropDownHeight = 360, ToolTip = "选择后填入上方的模型" };
+        models.SetValue(VirtualizingPanel.IsVirtualizingProperty, true);
+        models.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));
+        var fetchStatus = Note("").With(t => t.Visibility = Visibility.Collapsed);
+        panel.Children.Insert(modelIndex + 1, models); panel.Children.Insert(modelIndex + 2, fetchStatus);
+        models.SelectionChanged += (_, _) => { if (models.SelectedItem is string chosen) model.Text = chosen; };
+        // Typing another model clears the selection, so picking the listed one again still fills it in.
+        model.TextChanged += (_, _) => { if (models.SelectedItem is string chosen && chosen != model.Text.Trim()) models.SelectedItem = null; };
         var key = SecretField(panel, service.ProtectedApiKey);
+        fetch.Click += async (_, _) => {
+            fetch.IsEnabled = false; fetchStatus.Visibility = Visibility.Visible; fetchStatus.Text = "正在读取模型列表…";
+            try {
+                var ids = await ChatApi.ListModelsAsync(endpoint.Text.Trim(), ProtectedSecret(key), lifetime.Token);
+                models.ItemsSource = ids;
+                models.SelectedItem = ids.FirstOrDefault(id => id == model.Text.Trim()); // Keeps the typed model when it is listed.
+                models.Visibility = Visibility.Visible;
+                fetchStatus.Text = $"共 {ids.Count} 个模型，从下拉框选择即可填入";
+                if (models.SelectedItem == null) models.IsDropDownOpen = true;
+            } catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+              catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Security.Cryptography.CryptographicException or FormatException) { fetchStatus.Text = ex.Message; }
+            finally { fetch.IsEnabled = true; }
+        };
         var prompt = Field(panel, "系统提示词", service.SystemPrompt, true);
         panel.Children.Add(Note("{target} 代表目标语言"));
 
@@ -167,9 +196,24 @@ public sealed class SettingsWindow : ShellWindow
             }
         };
         saveFields.Add(commit);
-        panel.Children.Add(Theme.TextButton("删除服务", (_, _) => { draft.Services.Remove(service); saveFields.Remove(commit); servicePanels.Children.Remove(expander); }, "DangerButton", Theme.IconDelete)
-            .With(b => { b.HorizontalAlignment = HorizontalAlignment.Left; b.Margin = new Thickness(-10, 14, 0, 0); }));
-        servicePanels.Children.Add(expander);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-10, 14, 0, 0) };
+        // A copy takes the values as currently entered, so another model of the same endpoint needs only the model changed.
+        actions.Children.Add(Theme.TextButton("复制服务", (_, _) => {
+            var copy = new TranslationService {
+                Name = (string.IsNullOrWhiteSpace(name.Text) ? "新服务" : name.Text.Trim()) + " 副本", Enabled = enabled.IsChecked == true,
+                Endpoint = endpoint.Text.Trim(), Model = model.Text.Trim(), SystemPrompt = prompt.Text, ProtectedApiKey = ProtectedSecret(key)
+            };
+            int at = draft.Services.IndexOf(service) + 1;
+            draft.Services.Insert(at, copy);
+            AddService(copy, expand: true, position: servicePanels.Children.IndexOf(expander) + 1);
+        }, "Ghost", Theme.IconCopy));
+        actions.Children.Add(Theme.TextButton("删除服务", (_, _) => { draft.Services.Remove(service); saveFields.Remove(commit); servicePanels.Children.Remove(expander); }, "DangerButton", Theme.IconDelete)
+            .With(b => b.Margin = new Thickness(6, 0, 0, 0)));
+        panel.Children.Add(actions);
+        if (position is int index) {
+            servicePanels.Children.Insert(index, expander);
+            expander.Dispatcher.BeginInvoke(() => { expander.BringIntoView(); model.Focus(); model.SelectAll(); }, System.Windows.Threading.DispatcherPriority.Loaded);
+        } else servicePanels.Children.Add(expander);
     }
     UIElement BuildOcr()
     {

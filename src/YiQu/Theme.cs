@@ -186,5 +186,5 @@ public static class Theme
         IconStar = "", IconStarFill = "", IconError = "", IconMin = "",
         IconMax = "", IconRestore = "", IconClose = "", IconTranslate = "",
         IconReuse = "", IconSend = "",
-        IconClear = "\uEA99", IconStop = "\uE71A";
+        IconClear = "\uEA99", IconStop = "\uE71A", IconRefresh = "\uE72C";
 }

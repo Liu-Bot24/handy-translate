@@ -161,6 +161,57 @@ public static class ChatApi
         catch (HttpRequestException) { throw new InvalidOperationException("无法连接服务，请检查网络和接口地址"); }
         catch (JsonException) { throw new InvalidOperationException("响应格式无效"); }
     }
+
+    /// <summary>The OpenAI-compatible model list next to a chat completions endpoint (…/chat/completions → …/models).</summary>
+    public static Uri ModelsEndpoint(string endpoint)
+    {
+        var uri = ValidateEndpoint(endpoint);
+        const string Suffix = "/chat/completions";
+        string path = uri.AbsolutePath.TrimEnd('/');
+        if (!path.EndsWith(Suffix, StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("接口地址需以 /chat/completions 结尾才能读取模型列表");
+        return new UriBuilder(uri) { Path = path[..^Suffix.Length] + "/models" }.Uri;
+    }
+
+    /// <summary>Model ids the service offers, sorted; reads <c>data[].id</c> (OpenAI) or a bare array of the same objects.</summary>
+    public static async Task<IReadOnlyList<string>> ListModelsAsync(string endpoint, string protectedKey, CancellationToken token)
+    {
+        const int MaxListBytes = 32 * 1024 * 1024; // Aggregators list hundreds of models with descriptions.
+        var uri = ModelsEndpoint(endpoint);
+        string key = Secrets.Unprotect(protectedKey);
+        if (string.IsNullOrWhiteSpace(key) && !uri.IsLoopback) throw new InvalidOperationException("未填写 API Key");
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        if (!string.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        // The client timeout stops at the headers when the body is streamed, so the whole read gets its own limit.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        var outer = token; token = timeout.Token;
+        try {
+            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"读取模型列表失败（HTTP {(int)response.StatusCode}），请检查 API Key 和接口地址");
+            if (response.Content.Headers.ContentLength > MaxListBytes) throw new InvalidOperationException("模型列表过大");
+            await using var stream = await response.Content.ReadAsStreamAsync(token);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[81920];
+            for (int read; (read = await stream.ReadAsync(chunk, token)) > 0;) {
+                buffer.Write(chunk, 0, read);
+                if (buffer.Length > MaxListBytes) throw new InvalidOperationException("模型列表过大");
+            }
+            buffer.Position = 0;
+            using var json = await JsonDocument.ParseAsync(buffer, cancellationToken: token);
+            var root = json.RootElement;
+            var items = root.ValueKind == JsonValueKind.Array ? root
+                : root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array ? data
+                : throw new InvalidOperationException("模型列表格式无效");
+            var ids = items.EnumerateArray()
+                .Where(m => m.ValueKind == JsonValueKind.Object && m.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                .Select(m => m.GetProperty("id").GetString()!.Trim()).Where(id => id.Length > 0)
+                .Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.OrdinalIgnoreCase).ToList();
+            return ids.Count > 0 ? ids : throw new InvalidOperationException("服务没有返回可用模型");
+        }
+        catch (OperationCanceledException) when (!outer.IsCancellationRequested) { throw new InvalidOperationException("读取模型列表超时"); }
+        catch (HttpRequestException) { throw new InvalidOperationException("无法连接服务，请检查网络和接口地址"); }
+        catch (JsonException) { throw new InvalidOperationException("模型列表格式无效"); }
+    }
 }
 
 public static class TranslationEngine
@@ -204,14 +255,16 @@ public static class TranslationEngine
         using var gate = new SemaphoreSlim(MaxConcurrent);
         await Task.WhenAll(enabled.Select(async service => {
             await gate.WaitAsync(token);
+            // Timed from the request itself, so services waiting for a free slot are not charged for the wait.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             try {
                 var result = await TranslateOneAsync(text, target, service, token);
                 token.ThrowIfCancellationRequested();
-                onResult(new(service.Name, result));
+                onResult(new(service.Name, result) { ElapsedMs = clock.ElapsedMilliseconds });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (OperationCanceledException) { onResult(new(service.Name, "", "请求超时")); }
-            catch (Exception e) when (e is ArgumentException or InvalidOperationException or CryptographicException or FormatException) { onResult(new(service.Name, "", e.Message)); }
+            catch (OperationCanceledException) { onResult(new(service.Name, "", "请求超时") { ElapsedMs = clock.ElapsedMilliseconds }); }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or CryptographicException or FormatException) { onResult(new(service.Name, "", e.Message) { ElapsedMs = clock.ElapsedMilliseconds }); }
             finally { gate.Release(); }
         }));
     }

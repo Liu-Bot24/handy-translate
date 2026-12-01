@@ -7,7 +7,6 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -174,14 +173,24 @@ public static class TranslationEngine
     /// </summary>
     public static string ResolveTarget(string text, AppSettings settings)
     {
-        int han = Regex.Matches(text, @"\p{IsCJKUnifiedIdeographs}").Count;
-        // A word in another script counts once, like one Chinese character, so a few English terms
-        // inside a Chinese sentence do not outweigh it (counting letters did).
-        int words = Regex.Matches(text, @"[^\P{L}\p{IsCJKUnifiedIdeographs}]+").Count;
-        bool chinese = han > 0 && han >= words && !Regex.IsMatch(text, @"[\p{IsHiragana}\p{IsKatakana}\p{IsHangulSyllables}]");
         bool primaryChinese = settings.PrimaryLanguage.Contains("中文", StringComparison.Ordinal) || settings.PrimaryLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-        if (primaryChinese) return chinese ? settings.SecondaryLanguage : settings.PrimaryLanguage;
-        return $"{settings.PrimaryLanguage}（如果原文已是 {settings.PrimaryLanguage}，则翻译为 {settings.SecondaryLanguage}）";
+        if (!primaryChinese) return $"{settings.PrimaryLanguage}（如果原文已是 {settings.PrimaryLanguage}，则翻译为 {settings.SecondaryLanguage}）";
+
+        int han = 0, words = 0;
+        bool inWord = false;
+        foreach (var rune in text.EnumerateRunes()) {
+            int c = rune.Value;
+            if (c is >= 0x3040 and <= 0x30FF or >= 0xAC00 and <= 0xD7AF) return settings.PrimaryLanguage;
+            if (!Rune.IsLetter(rune)) { inWord = false; continue; }
+            // Basic/Extension A, compatibility ideographs and letters in the two supplementary ideographic planes.
+            if (c is >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF or >= 0xF900 and <= 0xFAFF or >= 0x20000 and <= 0x3FFFF) {
+                han++; inWord = false;
+            } else {
+                if (!inWord) words++;
+                inWord = true;
+            }
+        }
+        return han > 0 && han >= words ? settings.SecondaryLanguage : settings.PrimaryLanguage;
     }
 
     /// <summary>Queries every enabled service; each result or failure is reported separately through <paramref name="onResult"/>.</summary>

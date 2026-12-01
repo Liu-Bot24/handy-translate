@@ -257,6 +257,31 @@ internal static class InteractionChecks
         request = Respond(); Click(clipboardButton);
         Check((await request).Contains("Windows OCR", StringComparison.OrdinalIgnoreCase), "clipboard image is recognized then translated");
         await Until(() => !Field<bool>(window, "busy"));
+        string targetFile = Path.Combine(Path.GetTempPath(), "YiQu-target-" + Guid.NewGuid().ToString("N") + ".json");
+        var previousPath = HistoryStore.PathOverride;
+        var targetBox = Field<ComboBox>(window, "target");
+        var originalTarget = targetBox.SelectedItem;
+        string primary = settings.PrimaryLanguage, secondary = settings.SecondaryLanguage;
+        bool saveHistory = settings.SaveHistory;
+        try {
+            HistoryStore.PathOverride = targetFile;
+            settings.SaveHistory = true;
+            foreach (var (first, second, chosen, shown) in new[] {
+                ("简体中文", "English", "自动", "English"),
+                ("Italiano", "English", "自动", "Italiano / English"),
+                ("Italiano", "English", "日本語", "日本語") }) {
+                settings.PrimaryLanguage = first; settings.SecondaryLanguage = second;
+                targetBox.SelectedItem = chosen;
+                Call(window, "SetSource", "中文");
+                var reply = Respond();
+                await (Task)window.GetType().GetMethod("TranslateAsync", Private)!.Invoke(window, null)!;
+                Check(await reply == "中文" && HistoryStore.Load()[0].Target == shown,
+                    $"history saves the display language for {first}/{chosen}");
+            }
+        } finally {
+            settings.PrimaryLanguage = primary; settings.SecondaryLanguage = secondary; settings.SaveHistory = saveHistory;
+            targetBox.SelectedItem = originalTarget; HistoryStore.PathOverride = previousPath; File.Delete(targetFile);
+        }
         // Real synthesis and winmm playback with zeroed samples.
         Speech.Silent = true;
         string longText = string.Join(" ", Enumerable.Repeat("This is a muted speech playback test.", 20));

@@ -46,6 +46,13 @@ internal static class RegressionProperties
                 Expect(TranslationEngine.ResolveTarget(text, settings) == expected, text + " / " + primary);
             }
         }
+        var defaults = new AppSettings();
+        foreach (string ideograph in new[] { "㐀", "𠀀", "豈" }) {
+            Expect(TranslationEngine.ResolveTarget(ideograph, defaults) == "English", ideograph);
+            Expect(TranslationEngine.ResolveTarget(ideograph + "𐐀𐐁", defaults) == "English", "one supplementary word");
+            Expect(TranslationEngine.ResolveTarget(ideograph + "𐐀 𐐁", defaults) == "简体中文", "two supplementary words");
+            Expect(TranslationEngine.ResolveTarget(ideograph + "カ", defaults) == "简体中文", "kana overrides Han");
+        }
         var other = new AppSettings { PrimaryLanguage = "Italiano", SecondaryLanguage = "English" };
         foreach (var text in new[] { "", "Roma", "汉字", "かな", "Roma 汉字" })
             Expect(TranslationEngine.ResolveTarget(text, other) == "Italiano（如果原文已是 Italiano，则翻译为 English）", text);

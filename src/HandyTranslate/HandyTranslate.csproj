@@ -8,7 +8,7 @@
     <AssemblyName>HandyTranslate</AssemblyName><RootNamespace>HandyTranslate</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\HandyTranslate.ico</ApplicationIcon>
-    <Version>1.0.3</Version><Product>随手译</Product><Company>HandyTranslate</Company>
+    <Version>1.1.0</Version><Product>随手译</Product><Company>HandyTranslate</Company>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\HandyTranslate.ico" LogicalName="HandyTranslate.ico" />

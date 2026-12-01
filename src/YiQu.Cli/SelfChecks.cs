@@ -42,6 +42,10 @@ internal static class SelfChecks
 
         Check(OcrEngine.JoinCjk("译 取 是 一 款 ， 好\n用 的 工 具 。") == "译取是一款，好\n用的工具。"
             && OcrEngine.JoinCjk("これ は ペン") == "これはペン", "OCR spaces between CJK characters removed, line breaks kept");
+        foreach (var gap in new[] { "　", " 　", "　\t", "\t　 " }) {
+            Check(OcrEngine.JoinCjk("字" + gap) == "字" + gap && OcrEngine.JoinCjk(gap + "字") == gap + "字"
+                && OcrEngine.JoinCjk("字" + gap + "字") == "字字", "OCR treats ideographic spaces as gaps, never anchors");
+        }
         Check(OcrEngine.JoinCjk("Hello world 你好 API") == "Hello world 你好 API" && OcrEngine.JoinCjk("안녕 하세요") == "안녕 하세요", "OCR spaces next to Latin text and in Korean kept");
 
         Check(ChatApi.ValidateEndpoint("http://127.0.0.1:1234/v1/chat/completions").IsLoopback, "local model endpoint allowed");

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using HandyTranslate;
 
@@ -118,6 +119,52 @@ internal static class SelfChecks
                 Check(outcomes.Single().Error == "请求超时", "a stream that stops sending data times out instead of waiting forever");
                 await stalled;
             } finally { ChatApi.IdleTimeout = idle; }
+
+            var pieces = new ChatApi.EventReader();
+            var wire = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\ndata: [DONE]\n\n");
+            int cut = Array.IndexOf(wire, (byte)0xE4) + 1; // inside the first character
+            var seen = new List<string>();
+            foreach (var part in new[] { wire[..cut], wire[cut..60], wire[60..] }) if (pieces.Feed(part)) seen.Add(pieces.Text);
+            Check(seen.SequenceEqual(new[] { "你好", "你好世界" }) && pieces.Finished && pieces.Result() == "你好世界", "streamed pieces are shown as they arrive, even with a character split between reads");
+
+            var outcome = new List<TranslationResult>(); var partials = new List<string>();
+            var live = LoopbackChat.RespondWithAsync(listener, 200, "text/event-stream", LoopbackChat.Events("流", "式"));
+            await TranslationEngine.TranslateAsync("Hi", "简体中文", new[] { new TranslationService { Name = "流", Endpoint = endpoint, Model = "live" } }, (_, r) => outcome.Add(r), CancellationToken.None,
+                true, (_, text) => partials.Add(text));
+            await live;
+            var streamedResult = outcome.Single();
+            Check(partials.Count > 0 && partials[^1] == "流式" && streamedResult.Text == "流式" && streamedResult.FirstTextMs is long f && f <= streamedResult.ElapsedMs,
+                "a streamed translation reports its text so far and when the first text arrived");
+            Check(MainWindow.Timing(streamedResult) == $"首字 {streamedResult.FirstTextMs} ms · 完成 {streamedResult.ElapsedMs} ms" && MainWindow.Timing(new("x", "y") { ElapsedMs = 5 }) == "5 ms",
+                "a streamed card shows first-text and finish times, others the total");
+
+            const string PlainAnswer = "{\"choices\":[{\"message\":{\"content\":\"普通\"}}]}";
+            var refusing = Task.Run(async () => (await LoopbackChat.RespondWithAsync(listener, 400, "application/json", "{\"error\":{\"message\":\"stream not supported\"}}"),
+                await LoopbackChat.RespondWithAsync(listener, 200, "application/json", PlainAnswer)));
+            outcome.Clear();
+            await TranslationEngine.TranslateAsync("Hi", "简体中文", new[] { new TranslationService { Name = "旧", Endpoint = endpoint, Model = "no-stream" } }, (_, r) => outcome.Add(r), CancellationToken.None, true, null);
+            var (asked, again) = await refusing;
+            Check(asked.GetProperty("stream").GetBoolean() && !again.GetProperty("stream").GetBoolean() && outcome.Single().Text == "普通" && outcome.Single().FirstTextMs == null
+                && ChatApi.StreamRefused(endpoint, "no-stream"), "a service that refuses streaming is silently asked again without it");
+            var remembered = LoopbackChat.RespondWithAsync(listener, 200, "application/json", PlainAnswer);
+            result = (await TranslationEngine.TranslateOneAsync("Hi", "简体中文", new TranslationService { Endpoint = endpoint, Model = "no-stream" }, CancellationToken.None, true, null)).Text;
+            Check(!(await remembered).GetProperty("stream").GetBoolean() && result == "普通", "that service is not asked to stream again");
+
+            var bothFail = Task.Run(async () => { await LoopbackChat.RespondWithAsync(listener, 400, "application/json", "{}"); await LoopbackChat.RespondWithAsync(listener, 400, "application/json", "{}"); });
+            outcome.Clear();
+            await TranslationEngine.TranslateAsync("Hi", "简体中文", new[] { new TranslationService { Name = "坏", Endpoint = endpoint, Model = "bad" } }, (_, r) => outcome.Add(r), CancellationToken.None, true, null);
+            await bothFail;
+            Check(outcome.Single().Error!.Contains("HTTP 400") && !ChatApi.StreamRefused(endpoint, "bad"), "a request that fails either way is reported, and streaming is not turned off for it");
+
+            var off = LoopbackChat.RespondWithAsync(listener, 200, "application/json", PlainAnswer);
+            outcome.Clear();
+            await TranslationEngine.TranslateAsync("Hi", "简体中文", new[] { new TranslationService { Name = "关", Endpoint = endpoint, Model = "off" } }, (_, r) => outcome.Add(r), CancellationToken.None, false, (_, _) => throw new Exception("streamed while off"));
+            Check(!(await off).GetProperty("stream").GetBoolean() && outcome.Single().Text == "普通" && outcome.Single().FirstTextMs == null, "with streaming off, requests are not streamed");
+
+            var visionStream = LoopbackChat.RespondWithAsync(listener, 200, "text/event-stream", LoopbackChat.Events("图", "译"));
+            var visionPartials = new List<string>();
+            var image = await OcrEngine.TranslateImageAsync(new byte[] { 1 }, "English", new OcrSettings { Endpoint = endpoint, Model = "vision-live" }, CancellationToken.None, true, visionPartials.Add);
+            Check((await visionStream).GetProperty("stream").GetBoolean() && image == ("图译", true) && visionPartials[^1] == "图译", "image translation streams too");
 
             server = Serve("[{\"type\":\"text\",\"text\":\" Line 1\"},{\"type\":\"text\",\"text\":\"Line 2 \"}]", request =>
                 Check(request.GetProperty("messages")[0].GetProperty("content")[1].GetProperty("image_url").GetProperty("url").GetString()!.StartsWith("data:image/png;base64,"), "vision request carries the image"));

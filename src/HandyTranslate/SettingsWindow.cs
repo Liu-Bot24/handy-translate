@@ -314,6 +314,11 @@ public sealed class SettingsWindow : ShellWindow
         var historySection = Section(page, "翻译历史");
         var history = new CheckBox { Content = "保存翻译历史", IsChecked = draft.SaveHistory, Margin = new Thickness(0, 14, 0, 0) }; historySection.Children.Add(history);
 
+        var outputSection = Section(page, "流式输出");
+        var stream = new CheckBox { Content = "边生成边显示译文", IsChecked = draft.StreamOutput, Margin = new Thickness(0, 14, 0, 0) }; outputSection.Children.Add(stream);
+        outputSection.Children.Add(Note("结果卡片同时显示首字用时和完成用时。不支持流式输出的服务会自动改用普通请求。"));
+        saveFields.Add(() => draft.StreamOutput = stream.IsChecked == true);
+
         var languageSection = Section(page, "自动目标语言", "原文是主要语言时译为次要语言，否则译为主要语言。");
         var pair = new Grid();
         pair.ColumnDefinitions.Add(new ColumnDefinition()); pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) }); pair.ColumnDefinitions.Add(new ColumnDefinition());

@@ -385,15 +385,18 @@ public sealed class MainWindow : ShellWindow
         active = new CancellationTokenSource(); SetBusy(true); ClearCards();
         SetStatus("正在翻译…");
         var run = new TranslationRun(text, language, shown);
+        // Each service's answer shows in a card while it arrives; the finished card takes that card's place.
+        var live = services.ToDictionary(s => s, _ => new LiveCard());
+        var show = services.ToDictionary(s => s, s => OnUi(partial => ShowLive(live[s], s.Name, partial)));
         try {
             await TranslationEngine.TranslateAsync(text, language, services, (service, result) => Dispatcher.Invoke(() => {
-                var item = new RunItem(run, service, result); run.Items.Add(item); item.Card = AddCard(result, item: item);
-            }), active.Token);
+                var item = new RunItem(run, service, result); run.Items.Add(item); item.Card = AddCard(result, item: item, position: TakeLive(live[service]));
+            }), active.Token, settings.StreamOutput, (service, partial) => show[service](partial));
             SetStatus(active.IsCancellationRequested ? "已取消" : FailureStatus(run));
             if (settings.SaveHistory && run.Items.Any(i => i.Result.Error == null)) SaveRun(run);
         } catch (OperationCanceledException) { SetStatus("已取消"); }
           catch (Exception ex) { SetStatus("翻译失败：" + ex.Message); }
-        finally { active.Dispose(); active = null; SetBusy(false); }
+        finally { foreach (var card in live.Values) StopLive(card); active.Dispose(); active = null; SetBusy(false); }
     }
     /// <summary>One translation request and its results, kept so a failed service can be asked again.</summary>
     sealed class TranslationRun(string text, string language, string shown)
@@ -434,11 +437,21 @@ public sealed class MainWindow : ShellWindow
         failedCard.Opacity = 0.55; failedCard.IsHitTestVisible = false;
         SetStatus($"正在重试 {item.Service.Name}…");
         TranslationResult? result = null;
+        // The answer streams into a card that takes the failed card's place once the first text arrives.
+        var live = new LiveCard();
+        var show = OnUi(partial => {
+            if (live.Done) return;
+            int? at = null;
+            if (live.Card == null && cards.Children.Contains(failedCard)) { at = cards.Children.IndexOf(failedCard); cards.Children.Remove(failedCard); }
+            ShowLive(live, item.Service.Name, partial, at);
+        });
         try {
-            await TranslationEngine.TranslateAsync(run.Text, run.Language, new[] { item.Service }, (_, r) => result = r, active.Token);
+            await TranslationEngine.TranslateAsync(run.Text, run.Language, new[] { item.Service }, (_, r) => result = r, active.Token, settings.StreamOutput, (_, partial) => show(partial));
         } catch (OperationCanceledException) { }
           catch (Exception ex) { result = new(item.Service.Name, "", ex.Message); }
         finally { active.Dispose(); active = null; SetBusy(false); }
+        // The failed card goes back where the live one was; it is then replaced like any other, or kept if cancelled.
+        if (TakeLive(live) is int livePosition) cards.Children.Insert(livePosition, failedCard);
         if (result == null || !cards.Children.Contains(failedCard)) {
             failedCard.Opacity = 1; failedCard.IsHitTestVisible = true; SetStatus("已取消"); return;
         }
@@ -492,7 +505,7 @@ public sealed class MainWindow : ShellWindow
             : glyph != null ? Theme.Glyph(glyph, 13, "AccentText")
             : Theme.ServiceDot(result.ServiceName);
         var panel = new DockPanel();
-        string? elapsed = result.ElapsedMs is long ms ? $"{ms} ms" : null;
+        string? elapsed = Timing(result);
         var header = Header(marker, result.ServiceName, failed ? "Danger" : "TextMuted", elapsed, controls.ToArray());
         header.Margin = new Thickness(0, 0, 0, 8);
         DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
@@ -523,6 +536,66 @@ public sealed class MainWindow : ShellWindow
         emptyState.Visibility = Visibility.Collapsed;
         return card;
     }
+    /// <summary>A streamed answer shows when its first text arrived and when it finished; other answers show the total.</summary>
+    internal static string? Timing(TranslationResult result) =>
+        result.ElapsedMs is not long ms ? null : result.FirstTextMs is long first && result.Error == null ? $"首字 {first} ms · 完成 {ms} ms" : $"{ms} ms";
+
+    /// <summary>A card that shows an answer while it is still arriving; the finished card takes its place.</summary>
+    sealed class LiveCard
+    {
+        public FrameworkElement? Card;
+        public TextBlock? Body, State;
+        public bool Done;
+    }
+    /// <summary>
+    /// Runs <paramref name="apply"/> on the UI thread with the latest text; calls from worker threads that come faster
+    /// than the window draws are merged into one.
+    /// </summary>
+    Action<string> OnUi(Action<string> apply)
+    {
+        var gate = new object();
+        string? pending = null; bool scheduled = false;
+        return text => {
+            lock (gate) { pending = text; if (scheduled) return; scheduled = true; }
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, () => {
+                string latest;
+                lock (gate) { latest = pending!; scheduled = false; }
+                apply(latest);
+            });
+        };
+    }
+    void ShowLive(LiveCard live, string name, string text, int? position = null)
+    {
+        if (live.Done) return;
+        if (live.Card != null) { live.Body!.Text = text; return; }
+        var panel = new DockPanel();
+        var header = Header(Theme.ServiceDot(name), name, "TextMuted", "正在生成…");
+        live.State = (TextBlock)((StackPanel)header.Children[0]).Children[2];
+        header.Margin = new Thickness(0, 0, 0, 8);
+        DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
+        live.Body = Theme.Text(text, 15.5, "Text").With(t => t.TextWrapping = TextWrapping.Wrap);
+        panel.Children.Add(live.Body);
+        live.Card = Theme.Card(panel, new Thickness(18, 14, 18, 16), 12);
+        live.Card.Margin = new Thickness(0, 0, 0, 12);
+        if (position is int at && at >= 0 && at <= cards.Children.Count) cards.Children.Insert(at, live.Card); else cards.Children.Add(live.Card);
+        emptyState.Visibility = Visibility.Collapsed;
+    }
+    /// <summary>Ends a live card and removes it; returns where it was, for the finished card.</summary>
+    int? TakeLive(LiveCard live)
+    {
+        live.Done = true;
+        if (live.Card == null || !cards.Children.Contains(live.Card)) return null;
+        int at = cards.Children.IndexOf(live.Card);
+        cards.Children.Remove(live.Card);
+        return at;
+    }
+    /// <summary>A cancelled answer keeps the text that had arrived.</summary>
+    static void StopLive(LiveCard live)
+    {
+        if (live.Done) return;
+        live.Done = true;
+        if (live.State != null) live.State.Text = "已取消";
+    }
     static void Flash(Button button)
     {
         button.Content = Theme.IconCheck; button.Ref(ForegroundProperty, "AccentText");
@@ -547,8 +620,13 @@ public sealed class MainWindow : ShellWindow
         if (thenTranslate && settings.Ocr.Provider == "vision" && settings.Ocr.TranslateImage) { await TranslateImageAsync(image); return; }
         active = new CancellationTokenSource(); SetBusy(true); SetStatus("正在识别文字…");
         string? recognized = null;
+        bool recognizing = true;
+        // A vision model's transcription fills the source box as it arrives.
+        var showSource = OnUi(partial => { if (recognizing) SetSource(partial); });
         try {
-            var result = await OcrEngine.RecognizeAsync(image, settings.Ocr, active.Token);
+            OcrResult result;
+            try { result = await OcrEngine.RecognizeAsync(image, settings.Ocr, active.Token, settings.StreamOutput, showSource); }
+            finally { recognizing = false; }
             recognized = result.Text; SetSource(result.Text);
             if (string.IsNullOrWhiteSpace(result.Text)) SetStatus("未识别到文字");
             else if (!thenTranslate) { ClearCards(); AddCard(new TranslationResult("识别结果 · " + result.Provider, result.Text), Theme.IconScan); SetStatus(""); }
@@ -574,17 +652,26 @@ public sealed class MainWindow : ShellWindow
         string name = "图片翻译 · " + ocr.Model;
         TranslationResult? result = null;
         string? recognized = null, recognitionError = null;
+        bool stream = settings.StreamOutput, recognizing = true;
+        var live = new LiveCard();
+        var show = OnUi(partial => ShowLive(live, name, partial));
+        var showSource = OnUi(partial => { if (recognizing) SetSource(partial); });
         async Task Translate()
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            try { result = new(name, await OcrEngine.TranslateImageAsync(image, language, ocr, cancellation.Token)) { ElapsedMs = clock.ElapsedMilliseconds }; }
+            long? first = null;
+            try {
+                var (text, streamed) = await OcrEngine.TranslateImageAsync(image, language, ocr, cancellation.Token, stream, partial => { first ??= clock.ElapsedMilliseconds; show(partial); });
+                result = new(name, text) { ElapsedMs = clock.ElapsedMilliseconds, FirstTextMs = streamed ? first : null };
+            }
             catch (Exception ex) when (ex is not OperationCanceledException) { result = new(name, "", ex.Message) { ElapsedMs = clock.ElapsedMilliseconds }; }
-            AddCard(result);
+            AddCard(result, position: TakeLive(live));
         }
         async Task Recognize()
         {
-            try { recognized = (await OcrEngine.RecognizeAsync(image, ocr, cancellation.Token)).Text; SetSource(recognized); }
+            try { recognized = (await OcrEngine.RecognizeAsync(image, ocr, cancellation.Token, stream, showSource)).Text; recognizing = false; SetSource(recognized); }
             catch (Exception ex) when (ex is not OperationCanceledException) { recognitionError = ex.Message; }
+            finally { recognizing = false; }
         }
         try {
             await Task.WhenAll(Translate(), Recognize());
@@ -594,7 +681,7 @@ public sealed class MainWindow : ShellWindow
                 catch (Exception ex) { SetStatus("历史记录保存失败：" + ex.Message); }
             }
         } catch (OperationCanceledException) { SetStatus("已取消"); }
-        finally { cancellation.Dispose(); active = null; SetBusy(false); }
+        finally { StopLive(live); cancellation.Dispose(); active = null; SetBusy(false); }
     }
     /// <summary>The target as history shows it: a conditional phrase is shown as the language pair.</summary>
     string ShownTarget(string language) =>

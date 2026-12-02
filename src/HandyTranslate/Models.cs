@@ -58,6 +58,8 @@ public sealed class AppSettings
     public string PrimaryLanguage { get; set; } = "简体中文";
     public string SecondaryLanguage { get; set; } = "English";
     public bool SaveHistory { get; set; } = true;
+    /// <summary>Show answers while they are generated; services that cannot stream are asked normally.</summary>
+    public bool StreamOutput { get; set; } = true;
     public bool MarkdownSource { get; set; }
     public bool MarkdownResults { get; set; } // Translation results and history.
     public string HistoryView { get; set; } = HistoryViews.Both;
@@ -80,6 +82,8 @@ public sealed record TranslationResult(string ServiceName, string Text, string? 
 {
     /// <summary>How long the service took to answer; shown on the result card, not stored in history.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public long? ElapsedMs { get; init; }
+    /// <summary>For a streamed answer, how long the first text took to arrive; shown with the total, not stored.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public long? FirstTextMs { get; init; }
 }
 public sealed record OcrLine(string Text, double X, double Y, double Width, double Height);
 public sealed record OcrResult(string Text, IReadOnlyList<OcrLine> Lines, string Provider);

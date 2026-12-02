@@ -135,6 +135,36 @@ internal static class InteractionChecks
             Check(cards.Children.Count == 0 && status.Text == "" && Field<FrameworkElement>(window, "emptyState").Visibility == Visibility.Visible, "closing the last card returns to the empty view");
         } finally { window.Close(); HistoryStore.PathOverride = previousPath; File.Delete(historyFile); }
     }
+    static async Task CheckLiveStreaming()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
+        string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";
+        var window = new MainWindow(new AppSettings { SaveHistory = false, Services = new() { new() { Name = "流式", Endpoint = endpoint, Model = "live" } } }, desktopIntegration: false);
+        window.SaveSettings = _ => { };
+        try {
+            var input = Field<TextBox>(window, "input");
+            var cards = Field<StackPanel>(window, "cards");
+            var status = Field<TextBlock>(window, "status");
+            input.Text = "Stream me";
+            bool Shows(string text) => cards.Children.Count == 1 && Find<TextBlock>(cards.Children[0]).Any(t => t.Text == text);
+
+            var stalled = LoopbackChat.RespondStalledAsync(listener, TimeSpan.FromSeconds(1.5));
+            Click(Field<Button>(window, "translate"));
+            await Until(() => Shows("半"));
+            Check(Field<bool>(window, "busy") && Shows("正在生成…"), "the answer shows in its card while it is still arriving");
+            await stalled; await Until(() => !Field<bool>(window, "busy"));
+            Check(cards.Children.Count == 1 && Find<TextBox>(cards.Children[0]).Any(t => t.Text == "半")
+                && Find<TextBlock>(cards.Children[0]).Any(t => t.Text.StartsWith("首字 ") && t.Text.Contains(" ms · 完成 ")), "the finished card replaces it and shows first-text and finish times");
+
+            stalled = LoopbackChat.RespondStalledAsync(listener, TimeSpan.FromSeconds(3));
+            Click(Field<Button>(window, "translate"));
+            await Until(() => Shows("半") && Shows("正在生成…"));
+            Click(Field<Button>(window, "cancel"));
+            await Until(() => !Field<bool>(window, "busy"));
+            Check(status.Text == "已取消" && Shows("半") && Shows("已取消"), "a cancelled answer keeps the text that had arrived");
+            await stalled;
+        } finally { window.Close(); }
+    }
     // Keyboard focus needs a real window, so this one is shown off-screen.
     static async Task CheckSourceEditing()
     {
@@ -520,6 +550,7 @@ internal static class InteractionChecks
         await CheckSourceEditing();
         await CheckResultFolding();
         await CheckFailedRetry();
+        await CheckLiveStreaming();
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();
         CheckHistoryView();

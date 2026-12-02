@@ -163,14 +163,50 @@ public static class ChatApi
     };
 
     /// <summary>
-    /// Posts <paramref name="body"/> and returns the first choice's text (empty when the model returned none).
+    /// Posts <paramref name="body"/> as given and returns the first choice's text (empty when the model returned none).
     /// Reads either a plain JSON answer or a streamed one (<c>stream = true</c>, server-sent events).
     /// </summary>
-    public static async Task<string> CompleteAsync(string endpoint, string protectedKey, object body, CancellationToken token)
+    public static Task<string> CompleteAsync(string endpoint, string protectedKey, object body, CancellationToken token) =>
+        SendAsync(endpoint, protectedKey, JsonSerializer.Serialize(body), null, token);
+
+    /// <summary>
+    /// Asks for a streamed answer when <paramref name="stream"/> is set, reporting the text received so far through
+    /// <paramref name="onText"/> (from a worker thread). A service that rejects streaming is asked again without it,
+    /// and is not asked to stream again while the program runs. Returns the whole answer and whether it was streamed.
+    /// </summary>
+    public static async Task<(string Text, bool Streamed)> AskAsync(string endpoint, string protectedKey, object body, bool stream, Action<string>? onText, CancellationToken token)
+    {
+        var json = JsonSerializer.SerializeToNode(body)!.AsObject();
+        string service = endpoint.Trim() + "\n" + json["model"]?.ToString();
+        if (stream && !NoStream.ContainsKey(service)) {
+            json["stream"] = true;
+            bool streamed = false;
+            try { return (await SendAsync(endpoint, protectedKey, json.ToJsonString(), text => { streamed = true; onText?.Invoke(text); }, token), streamed); }
+            catch (RejectedException) { }
+            json["stream"] = false;
+            var plain = await SendAsync(endpoint, protectedKey, json.ToJsonString(), null, token);
+            // Only a service that answers without streaming what it refused with streaming is marked.
+            NoStream[service] = true;
+            return (plain, false);
+        }
+        json["stream"] = false;
+        return (await SendAsync(endpoint, protectedKey, json.ToJsonString(), null, token), false);
+    }
+
+    // Services (endpoint and model) that refused a streamed request; kept for this run only, so a service that adds streaming gets it after a restart.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> NoStream = new();
+    internal static bool StreamRefused(string endpoint, string model) => NoStream.ContainsKey(endpoint.Trim() + "\n" + model);
+
+    /// <summary>A status a server that cannot stream may answer a streamed request with; the request is then sent without it.</summary>
+    sealed class RejectedException(string message) : InvalidOperationException(message);
+    static bool MayRejectStream(int status) => status is 400 or 404 or 405 or 406 or 415 or 422 or 501;
+
+    static async Task<string> SendAsync(string endpoint, string protectedKey, string body, Action<string>? onText, CancellationToken token)
     {
         var uri = ValidateEndpoint(endpoint);
         string key = Secrets.Unprotect(protectedKey);
-        using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
+        bool streaming = onText != null;
+        using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
         if (!string.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         // The client timeout ends at the headers once the body is read as a stream, so the body is limited here:
         // a pause without data longer than IdleTimeout, or the whole answer taking longer than TotalTimeout.
@@ -179,21 +215,33 @@ public static class ChatApi
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
         try {
             using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token);
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException(Failure(response.StatusCode));
+            if (!response.IsSuccessStatusCode) {
+                string failure = Failure(response.StatusCode);
+                throw streaming && MayRejectStream((int)response.StatusCode) ? new RejectedException(failure) : new InvalidOperationException(failure);
+            }
             if (response.Content.Headers.ContentLength > MaxStreamBytes) throw new InvalidOperationException("响应内容过大");
+            bool events = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
+            var reader = events ? new EventReader() : null;
             await using var stream = await response.Content.ReadAsStreamAsync(idle.Token);
             using var buffer = new MemoryStream();
             var chunk = new byte[16384];
+            long length = 0;
             while (true) {
                 idle.CancelAfter(IdleTimeout);
                 int read = await stream.ReadAsync(chunk, idle.Token);
                 if (read == 0) break;
-                if (buffer.Length + read > MaxStreamBytes) throw new InvalidOperationException("响应内容过大");
-                buffer.Write(chunk, 0, read);
+                length += read;
+                if (length > MaxStreamBytes) throw new InvalidOperationException("响应内容过大");
+                if (reader == null) { buffer.Write(chunk, 0, read); continue; }
+                if (reader.Feed(chunk.AsSpan(0, read)) && reader.Any) onText?.Invoke(reader.Text);
+                if (reader.Finished) break;
             }
-            if (response.Content.Headers.ContentType?.MediaType == "text/event-stream") return ParseEvents(Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length));
+            if (reader != null) return reader.Result();
+            // A server that ignores the content type but still sends events.
+            var whole = buffer.GetBuffer().AsMemory(0, (int)buffer.Length);
+            if (whole.Span.TrimStart(" \r\n\t"u8).StartsWith("data:"u8)) return ParseEvents(Encoding.UTF8.GetString(whole.Span));
             if (buffer.Length > MaxResponseBytes) throw new InvalidOperationException("响应内容过大");
-            using var json = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+            using var json = JsonDocument.Parse(whole);
             return MessageText(json.RootElement, "message") ?? throw new InvalidOperationException("响应格式无效");
         }
         catch (HttpRequestException) { throw new InvalidOperationException("无法连接服务，请检查网络和接口地址"); }
@@ -209,24 +257,55 @@ public static class ChatApi
     /// <summary>Joins the <c>delta.content</c> pieces of a server-sent event stream; an error event becomes the failure message.</summary>
     internal static string ParseEvents(string events)
     {
-        var text = new StringBuilder();
-        bool any = false;
-        foreach (var raw in events.Split('\n')) {
-            var line = raw.TrimEnd('\r');
-            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+        var reader = new EventReader();
+        reader.Feed(Encoding.UTF8.GetBytes(events + "\n"));
+        return reader.Result();
+    }
+
+    /// <summary>Reads server-sent events as they arrive; lines are split on bytes, so a character cut between two reads stays whole.</summary>
+    internal sealed class EventReader
+    {
+        readonly StringBuilder text = new();
+        readonly List<byte> line = new();
+        public bool Any { get; private set; }
+        public bool Finished { get; private set; }
+        public string Text => text.ToString();
+
+        /// <summary>Takes the next bytes; true when they added text.</summary>
+        public bool Feed(ReadOnlySpan<byte> bytes)
+        {
+            bool added = false;
+            foreach (byte b in bytes) {
+                if (Finished) break;
+                if (b != (byte)'\n') { line.Add(b); continue; }
+                added |= Line(Encoding.UTF8.GetString(line.ToArray()).TrimEnd('\r'));
+                line.Clear();
+            }
+            return added;
+        }
+
+        public string Result()
+        {
+            if (!Finished && line.Count > 0) { Line(Encoding.UTF8.GetString(line.ToArray()).TrimEnd('\r')); line.Clear(); }
+            return Any ? Text : throw new InvalidOperationException("响应格式无效");
+        }
+
+        bool Line(string line)
+        {
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) return false;
             var data = line[5..].Trim();
-            if (data == "[DONE]") break;
-            if (data.Length == 0) continue;
+            if (data == "[DONE]") { Finished = true; return false; }
+            if (data.Length == 0) return false;
             using var json = JsonDocument.Parse(data);
             var root = json.RootElement;
             if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error))
                 throw new InvalidOperationException("服务返回错误：" + (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : error.ToString()));
             // Pieces come as delta; some servers send the whole message in one event instead.
             var piece = MessageText(root, "delta") ?? MessageText(root, "message");
-            if (piece == null) continue;
-            text.Append(piece); any = true;
+            if (piece == null) return false;
+            text.Append(piece); Any = true;
+            return piece.Length > 0;
         }
-        return any ? text.ToString() : throw new InvalidOperationException("响应格式无效");
     }
 
     /// <summary>The text of <c>choices[0].{field}.content</c>, or null when that is missing.</summary>
@@ -328,8 +407,12 @@ public static class TranslationEngine
     /// <summary>Queries every enabled service; each result or failure is reported separately through <paramref name="onResult"/>.</summary>
     public static Task TranslateAsync(string text, string target, IReadOnlyList<TranslationService> services, Action<TranslationResult> onResult, CancellationToken token) =>
         TranslateAsync(text, target, services, (_, result) => onResult(result), token);
-    /// <summary>Same, also naming the service each result came from (names need not be unique).</summary>
-    public static async Task TranslateAsync(string text, string target, IReadOnlyList<TranslationService> services, Action<TranslationService, TranslationResult> onResult, CancellationToken token)
+    /// <summary>
+    /// Same, also naming the service each result came from (names need not be unique). With <paramref name="stream"/>,
+    /// the text received so far is reported through <paramref name="onText"/> from worker threads.
+    /// </summary>
+    public static async Task TranslateAsync(string text, string target, IReadOnlyList<TranslationService> services, Action<TranslationService, TranslationResult> onResult, CancellationToken token,
+        bool stream = true, Action<TranslationService, string>? onText = null)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("请输入要翻译的文本");
         var enabled = services.Where(s => s.Enabled).ToArray();
@@ -340,10 +423,14 @@ public static class TranslationEngine
             await gate.WaitAsync(token);
             // Timed from the request itself, so services waiting for a free slot are not charged for the wait.
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            long? first = null;
             try {
-                var result = await TranslateOneAsync(text, target, service, token);
+                var (result, streamed) = await TranslateOneAsync(text, target, service, token, stream, partial => {
+                    first ??= clock.ElapsedMilliseconds;
+                    onText?.Invoke(service, partial);
+                });
                 token.ThrowIfCancellationRequested();
-                onResult(service, new(service.Name, result) { ElapsedMs = clock.ElapsedMilliseconds });
+                onResult(service, new(service.Name, result) { ElapsedMs = clock.ElapsedMilliseconds, FirstTextMs = streamed ? first : null });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (OperationCanceledException) { onResult(service, new(service.Name, "", "请求超时") { ElapsedMs = clock.ElapsedMilliseconds }); }
@@ -352,12 +439,16 @@ public static class TranslationEngine
         }));
     }
 
-    internal static async Task<string> TranslateOneAsync(string text, string target, TranslationService service, CancellationToken token)
+    internal static async Task<string> TranslateOneAsync(string text, string target, TranslationService service, CancellationToken token) =>
+        (await TranslateOneAsync(text, target, service, token, true, null)).Text;
+
+    /// <summary>Asks one service; streams when <paramref name="stream"/> is set and the service allows it.</summary>
+    internal static async Task<(string Text, bool Streamed)> TranslateOneAsync(string text, string target, TranslationService service, CancellationToken token, bool stream, Action<string>? onText)
     {
         if (string.IsNullOrWhiteSpace(service.Model)) throw new ArgumentException("未设置模型");
         var prompt = service.SystemPrompt.Replace("{target}", target, StringComparison.Ordinal);
-        var body = new { model = service.Model, stream = true, messages = new[] { new { role = "system", content = prompt }, new { role = "user", content = text } } };
-        var result = await ChatApi.CompleteAsync(service.Endpoint, service.ProtectedApiKey, body, token);
-        return string.IsNullOrWhiteSpace(result) ? throw new InvalidOperationException("未返回译文") : result;
+        var body = new { model = service.Model, messages = new[] { new { role = "system", content = prompt }, new { role = "user", content = text } } };
+        var (result, streamed) = await ChatApi.AskAsync(service.Endpoint, service.ProtectedApiKey, body, stream, onText, token);
+        return string.IsNullOrWhiteSpace(result) ? throw new InvalidOperationException("未返回译文") : (result, streamed);
     }
 }

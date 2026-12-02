@@ -30,19 +30,22 @@ public static class OcrEngine
         { return Array.Empty<string>(); }
     }
 
-    public static async Task<OcrResult> RecognizeAsync(byte[] png, OcrSettings settings, CancellationToken token)
+    /// <param name="stream">With the vision model: ask for a streamed answer and report the text so far through <paramref name="onText"/>.</param>
+    public static async Task<OcrResult> RecognizeAsync(byte[] png, OcrSettings settings, CancellationToken token, bool stream = false, Action<string>? onText = null)
     {
         if (png.Length == 0) throw new ArgumentException("图片为空");
+        string provider = settings.Provider.ToLowerInvariant();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(90));
+        // The vision model's answer has its own limits (no data for a minute, or ten minutes in all), so a long streamed transcription is not cut off.
+        if (provider != "vision") timeout.CancelAfter(TimeSpan.FromSeconds(90));
         try
         {
-            var result = settings.Provider.ToLowerInvariant() switch
+            var result = provider switch
             {
                 "windows" => await WindowsAsync(png, settings, timeout.Token),
                 "tesseract" => await TesseractAsync(png, settings, timeout.Token),
                 "rapidocr" => await RapidAsync(png, settings, timeout.Token),
-                "vision" => await VisionAsync(png, settings, timeout.Token),
+                "vision" => await VisionAsync(png, settings, stream, onText, timeout.Token),
                 _ => throw new InvalidOperationException("OCR 引擎无效，请在设置中重新选择")
             };
             return result with { Text = JoinCjk(result.Text) };
@@ -349,36 +352,38 @@ public static class OcrEngine
     // Index-Translate's guide recommends downscaling very large images; this keeps 4K screenshots legible.
     internal const int MaxVisionEdge = 2560;
 
-    private static async Task<OcrResult> VisionAsync(byte[] png, OcrSettings settings, CancellationToken token)
+    private static async Task<OcrResult> VisionAsync(byte[] png, OcrSettings settings, bool stream, Action<string>? onText, CancellationToken token)
     {
-        var text = await AskVisionAsync(png, VisionOcrPrompt, settings, token);
+        var (text, _) = await AskVisionAsync(png, VisionOcrPrompt, settings, stream, onText, token);
         return new OcrResult(text.Trim(), Array.Empty<OcrLine>(), "视觉模型");
     }
 
     /// <summary>Has the vision model translate the text in <paramref name="png"/> into <paramref name="target"/>.</summary>
-    public static async Task<string> TranslateImageAsync(byte[] png, string target, OcrSettings settings, CancellationToken token)
+    public static async Task<string> TranslateImageAsync(byte[] png, string target, OcrSettings settings, CancellationToken token) =>
+        (await TranslateImageAsync(png, target, settings, token, false, null)).Text;
+
+    /// <summary>Same, streamed when <paramref name="stream"/> is set and the service allows it; the text so far goes to <paramref name="onText"/>.</summary>
+    public static async Task<(string Text, bool Streamed)> TranslateImageAsync(byte[] png, string target, OcrSettings settings, CancellationToken token, bool stream, Action<string>? onText)
     {
         if (png.Length == 0) throw new ArgumentException("图片为空");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(90));
         try {
-            var text = await AskVisionAsync(png, VisionTranslatePrompt.Replace("{target}", target, StringComparison.Ordinal), settings, timeout.Token);
-            return string.IsNullOrWhiteSpace(text) ? throw new InvalidOperationException("未返回译文") : text.Trim();
+            var (text, streamed) = await AskVisionAsync(png, VisionTranslatePrompt.Replace("{target}", target, StringComparison.Ordinal), settings, stream, onText, token);
+            return string.IsNullOrWhiteSpace(text) ? throw new InvalidOperationException("未返回译文") : (text.Trim(), streamed);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("请求超时"); }
     }
 
-    private static async Task<string> AskVisionAsync(byte[] png, string prompt, OcrSettings settings, CancellationToken token)
+    private static async Task<(string Text, bool Streamed)> AskVisionAsync(byte[] png, string prompt, OcrSettings settings, bool stream, Action<string>? onText, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(settings.Model)) throw new InvalidOperationException("未设置视觉模型");
         var body = new {
-            model = settings.Model, stream = false, temperature = 0,
+            model = settings.Model, temperature = 0,
             messages = new object[] { new { role = "user", content = new object[] {
                 new { type = "text", text = prompt },
                 new { type = "image_url", image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(LimitSize(png)) } }
             } } }
         };
-        try { return await ChatApi.CompleteAsync(settings.Endpoint, settings.ProtectedApiKey, body, token); }
+        try { return await ChatApi.AskAsync(settings.Endpoint, settings.ProtectedApiKey, body, stream, onText, token); }
         catch (ArgumentException ex) { throw new InvalidOperationException(ex.Message); }
     }
 

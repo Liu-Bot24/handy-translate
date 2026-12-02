@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
+using System.Runtime;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -43,6 +44,12 @@ public sealed class MainWindow : ShellWindow
     Forms.NotifyIcon? tray;
     bool quitting;
     bool busy;
+    bool idleCleanupNeeded;
+    bool hasSourcePreview;
+    bool trayMenuVisible;
+    int pendingSpeech;
+    readonly DispatcherTimer idleCleanupTimer = new(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(30) };
+    DispatcherOperation? idleCollection;
 
     public MainWindow(AppSettings settings) : this(settings, true) { }
     internal MainWindow(AppSettings settings, bool desktopIntegration) : base(AppInfo.Name, dialog: false)
@@ -90,6 +97,7 @@ public sealed class MainWindow : ShellWindow
         // With Markdown on, the source shows the preview except while it is edited: clicking the preview
         // opens the editor at that spot, and moving focus elsewhere in the window renders it again.
         sourceView.PreviewMouseLeftButtonDown += (_, e) => { if (EditSourceAt(e.GetPosition(sourceView))) e.Handled = true; };
+        input.TextChanged += (_, _) => NoteActivity();
         input.LostKeyboardFocus += (_, e) => { if (e.NewFocus != null) UpdateSourceView(); }; // Switching apps keeps the editor.
         Grid.SetRow(sourceArea, 1); composerGrid.Children.Add(sourceArea);
         var footer = new DockPanel { Margin = new Thickness(10, 4, 10, 10) };
@@ -130,9 +138,13 @@ public sealed class MainWindow : ShellWindow
         PreviewKeyDown += async (_, e) => { if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) != 0) { e.Handled = true; await TranslateAsync(); } else if (e.Key == Key.Escape) { if (busy) active?.Cancel(); else Hide(); } };
         if (desktopIntegration) SourceInitialized += (_, _) => InitializeDesktop();
         // Sign-out, shutdown and installer (Restart Manager) close requests must exit instead of hiding to the tray.
-        if (Application.Current != null) Application.Current.SessionEnding += (_, _) => quitting = true;
+        if (Application.Current != null) Application.Current.SessionEnding += (_, _) => { quitting = true; ScheduleIdleCleanup(); };
+        idleCleanupTimer.Tick += (_, _) => OnIdleCleanup();
+        IsVisibleChanged += (_, _) => ScheduleIdleCleanup();
         Closing += (_, e) => { if (!quitting) { e.Cancel = true; Hide(); } };
         Closed += (_, _) => {
+            quitting = true;
+            ScheduleIdleCleanup();
             try { StopSpeech(); } finally { active?.Cancel(); warmup?.Cancel(); hotkeys?.Dispose(); tray?.Dispose(); OcrEngine.Shutdown(); }
         };
     }
@@ -202,12 +214,17 @@ public sealed class MainWindow : ShellWindow
         menu.Items.Add(TrayMenuStyle.Item("设置", null, () => Dispatcher.Invoke(ShowSettings)));
         menu.Items.Add(TrayMenuStyle.Item("退出", null, () => Dispatcher.Invoke(() => { quitting = true; Close(); Application.Current.Shutdown(); })));
         tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowApp);
+        menu.VisibleChanged += (_, _) => {
+            trayMenuVisible = menu.Visible;
+            ScheduleIdleCleanup();
+        };
         _ = WarmUpOcrAsync();
     }
     async Task WarmUpOcrAsync()
     {
         warmup?.Cancel();
         var cancellation = new CancellationTokenSource(); warmup = cancellation;
+        if (!IsVisible) ScheduleIdleCleanup();
         // The loading notice only uses an empty status bar, so it never hides a message such as a shortcut conflict.
         const string Loading = "正在加载 OCR 模型…";
         bool localModel = settings.Ocr.Provider.Equals("rapidocr", StringComparison.OrdinalIgnoreCase);
@@ -221,7 +238,13 @@ public sealed class MainWindow : ShellWindow
             string failure = "OCR 模型加载失败：" + ex.Message;
             SetStatus(status.Text.Length == 0 || status.Text == Loading ? failure : status.Text + "；" + failure);
         }
-        finally { if (ReferenceEquals(warmup, cancellation)) warmup = null; cancellation.Dispose(); }
+        finally {
+            if (ReferenceEquals(warmup, cancellation)) {
+                warmup = null;
+                if (!IsVisible) ScheduleIdleCleanup();
+            }
+            cancellation.Dispose();
+        }
     }
     async Task HandleHotkey(Hotkey key)
     {
@@ -281,9 +304,51 @@ public sealed class MainWindow : ShellWindow
         using var stream = new MemoryStream(); encoder.Save(stream); return stream.ToArray();
     }
     void SetStatus(string message) => status.Text = message;
+    void NoteActivity()
+    {
+        idleCleanupNeeded = true;
+        if (!IsVisible) ScheduleIdleCleanup();
+    }
+
+    bool CanRunIdleCleanup() =>
+        idleCleanupNeeded && !quitting && !IsVisible && !busy && warmup == null &&
+        speechCancel == null && pendingSpeech == 0 && !trayMenuVisible &&
+        !OwnedWindows.OfType<Window>().Any(window => window.IsVisible);
+
+    void ScheduleIdleCleanup()
+    {
+        idleCleanupTimer.Stop();
+        idleCollection?.Abort();
+        idleCollection = null;
+        if (CanRunIdleCleanup()) idleCleanupTimer.Start();
+    }
+
+    void OnIdleCleanup()
+    {
+        idleCleanupTimer.Stop();
+        if (!CanRunIdleCleanup()) return;
+        if (hasSourcePreview && string.IsNullOrWhiteSpace(input.Text)) {
+            hasSourcePreview = false;
+            sourceView.Document = new FlowDocument();
+            // Let WPF detach the discarded document before collecting its layout objects.
+            idleCollection = Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(CollectIdleMemory));
+        } else CollectIdleMemory();
+    }
+
+    void CollectIdleMemory()
+    {
+        idleCollection = null;
+        if (!CanRunIdleCleanup()) return;
+        idleCleanupNeeded = false;
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+    }
+
     void SetBusy(bool value)
     {
         busy = value;
+        if (value) NoteActivity();
+        else if (!IsVisible) ScheduleIdleCleanup();
         clear.IsEnabled = !value;
         translate.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
         cancel.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
@@ -291,7 +356,12 @@ public sealed class MainWindow : ShellWindow
         progress.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         openHistory?.SetReuseAvailable(!value);
     }
-    void ClearCards() { StopSpeech(); cards.Children.Clear(); resultViews.Clear(); emptyState.Visibility = Visibility.Visible; }
+    void ClearCards()
+    {
+        NoteActivity();
+        StopSpeech();
+        cards.Children.Clear(); resultViews.Clear(); emptyState.Visibility = Visibility.Visible;
+    }
     void ClearPanel()
     {
         if (busy) return;
@@ -303,7 +373,11 @@ public sealed class MainWindow : ShellWindow
     void UpdateSourceView()
     {
         bool render = settings.MarkdownSource && !string.IsNullOrWhiteSpace(input.Text);
-        if (render) MarkdownView.Show(sourceView, input.Text);
+        if (render) {
+            MarkdownView.Show(sourceView, input.Text);
+            hasSourcePreview = true;
+            NoteActivity();
+        }
         sourceView.Visibility = render ? Visibility.Visible : Visibility.Collapsed;
         input.Visibility = render ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -329,6 +403,7 @@ public sealed class MainWindow : ShellWindow
     }
     void SetResultMarkdown(bool on)
     {
+        NoteActivity();
         settings.MarkdownResults = on; Persist();
         foreach (var (toggle, body) in resultViews) { toggle.IsChecked = on; body.Markdown = on; }
     }
@@ -352,7 +427,13 @@ public sealed class MainWindow : ShellWindow
             speakingButton = null;
         }
     }
-    void StopSpeech() { speechCancel?.Cancel(); speechCancel = null; Speech.Stop(); ResetSpeechButton(); }
+    void StopSpeech()
+    {
+        bool hadSpeech = speechCancel != null;
+        speechCancel?.Cancel(); speechCancel = null;
+        Speech.Stop(); ResetSpeechButton();
+        if (hadSpeech && !IsVisible) ScheduleIdleCleanup();
+    }
     async void ToggleSpeech(Button button, string text)
     {
         bool stop = ReferenceEquals(button, speakingButton);
@@ -363,11 +444,17 @@ public sealed class MainWindow : ShellWindow
         button.Content = Theme.IconStop; button.ToolTip = "停止朗读";
         button.Ref(ForegroundProperty, "AccentText");
         var cancellation = new CancellationTokenSource(); speechCancel = cancellation;
+        pendingSpeech++;
+        NoteActivity();
         try {
             await Speech.SpeakAsync(text, cancellation.Token);
             if (ReferenceEquals(speechCancel, cancellation)) speechTimer.Start();
         } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
           catch (Exception ex) { if (ReferenceEquals(speechCancel, cancellation)) { StopSpeech(); SetStatus("朗读失败：" + ex.Message); } }
+        finally {
+            pendingSpeech--;
+            if (!IsVisible) ScheduleIdleCleanup();
+        }
     }
     async Task TranslateAsync()
     {
@@ -475,6 +562,7 @@ public sealed class MainWindow : ShellWindow
     {
         if (item != null) { item.Dismissed = true; SetStatus(FailureStatus(item.Run)); }
         cards.Children.Remove(card);
+        NoteActivity();
         if (cards.Children.Count == 0) emptyState.Visibility = Visibility.Visible;
     }
     /// <summary>About four lines of result text; the last one fades out.</summary>
@@ -700,23 +788,31 @@ public sealed class MainWindow : ShellWindow
     void ShowSettings()
     {
         ShowApp();
+        NoteActivity();
         if (OwnedWindows.OfType<SettingsWindow>().FirstOrDefault() is { } open) { open.Activate(); return; }
         var window = new SettingsWindow(settings, hotkeys?.Failed) { Owner = this };
-        if (window.ShowDialog() == true && window.Result != null) {
-            settings = window.Result;
-            if (!busy) SetStatus("设置已保存"); // A running task's status stays until it reports its own outcome.
-            _ = WarmUpOcrAsync();
-        }
+        try {
+            if (window.ShowDialog() == true && window.Result != null) {
+                settings = window.Result;
+                if (!busy) SetStatus("设置已保存"); // A running task's status stays until it reports its own outcome.
+                _ = WarmUpOcrAsync();
+            }
+        } finally { if (!IsVisible) ScheduleIdleCleanup(); }
     }
     /// <summary>History can be browsed while a task runs; only reusing a source waits for the task to finish.</summary>
     void ShowHistory()
     {
+        NoteActivity();
         try {
             var window = new HistoryWindow(text => { if (!busy) { SetSource(text); ShowApp(); } }, settings.MarkdownResults, SetResultMarkdown,
                 settings.HistoryView, view => { settings.HistoryView = view; Persist(); }) { Owner = this };
             window.SetReuseAvailable(!busy);
             openHistory = window;
-            try { window.ShowDialog(); } finally { openHistory = null; }
+            try { window.ShowDialog(); }
+            finally {
+                openHistory = null;
+                if (!IsVisible) ScheduleIdleCleanup();
+            }
         } catch (Exception ex) { SetStatus("读取历史失败：" + ex.Message); }
     }
 }

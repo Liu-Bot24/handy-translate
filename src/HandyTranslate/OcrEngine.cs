@@ -22,6 +22,8 @@ public static class OcrEngine
     private static RapidWorker? worker;
     private static bool shuttingDown;
     private sealed record RapidWorker(Process Process, string PythonPath, Task StderrDrain);
+    /// <summary>The running RapidOCR process, for the developer checks.</summary>
+    internal static Process? WorkerProcess { get { lock (WorkerSync) return worker?.Process; } }
 
     public static string[] AvailableWindowsLanguages()
     {
@@ -117,13 +119,19 @@ public static class OcrEngine
     }
 
     /// <summary>Loads the local OCR model once without capturing or reading any screen content.</summary>
+    /// <remarks>With another OCR provider selected, a worker left from RapidOCR is stopped instead.</remarks>
     public static async Task WarmUpAsync(OcrSettings settings, CancellationToken token = default)
     {
-        if (!string.Equals(settings.Provider, "rapidocr", StringComparison.OrdinalIgnoreCase)) return;
+        bool local = string.Equals(settings.Provider, "rapidocr", StringComparison.OrdinalIgnoreCase);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         await WorkerGate.WaitAsync(timeout.Token).ConfigureAwait(false);
-        try { await EnsureWorkerAsync(settings.LocalPythonPath, timeout.Token).ConfigureAwait(false); }
+        try {
+            if (local) { await EnsureWorkerAsync(settings.LocalPythonPath, timeout.Token).ConfigureAwait(false); return; }
+            RapidWorker? previous;
+            lock (WorkerSync) { previous = worker; worker = null; }
+            StopWorker(previous);
+        }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new TimeoutException("OCR 模型加载超时"); }
         finally { WorkerGate.Release(); }
@@ -187,7 +195,8 @@ public static class OcrEngine
     {
         token.ThrowIfCancellationRequested();
         // Empty means the downloaded component, located through its current.json; a path is a custom environment.
-        if (string.IsNullOrWhiteSpace(pythonPath))
+        bool bundled = string.IsNullOrWhiteSpace(pythonPath);
+        if (bundled)
             pythonPath = RapidOcrRuntime.InstalledPython() ?? throw new InvalidOperationException("RapidOCR 尚未就绪，请在设置中下载组件");
         else if (!File.Exists(pythonPath))
             throw new InvalidOperationException("自定义 Python 环境不存在，请检查设置");
@@ -205,6 +214,12 @@ public static class OcrEngine
         }
         StopWorker(previous);
         var start = ProcessInfo(pythonPath);
+        // The bundled NumPy uses OpenBLAS for small postprocessing operations, while
+        // ONNX Runtime runs model inference with its own thread settings.
+        if (bundled && !start.Environment.ContainsKey("OPENBLAS_NUM_THREADS") &&
+            !start.Environment.ContainsKey("OPENBLAS_DEFAULT_NUM_THREADS") &&
+            !start.Environment.ContainsKey("GOTO_NUM_THREADS") && !start.Environment.ContainsKey("OMP_NUM_THREADS"))
+            start.Environment["OPENBLAS_NUM_THREADS"] = "1";
         start.RedirectStandardInput = true;
         start.StandardInputEncoding = new UTF8Encoding(false);
         start.ArgumentList.Add(script);

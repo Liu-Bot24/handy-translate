@@ -429,6 +429,72 @@ internal static class InteractionChecks
         Check(Field<List<MarkdownText>>(reopened, "texts").Count == 2, "saved view is used when history opens");
     }
 
+    static async Task CheckTrayIdleCleanup()
+    {
+        var window = new MainWindow(new AppSettings { SaveHistory = false, MarkdownSource = true }, desktopIntegration: false) {
+            Left = -30000, Top = 0, ShowActivated = false, ShowInTaskbar = false
+        };
+        var timer = Field<System.Windows.Threading.DispatcherTimer>(window, "idleCleanupTimer");
+        var source = Field<TextBox>(window, "input");
+        var preview = Field<RichTextBox>(window, "sourceView");
+        var cards = Field<StackPanel>(window, "cards");
+        timer.Interval = TimeSpan.FromMilliseconds(150);
+        bool Pending() => Field<bool>(window, "idleCleanupNeeded");
+
+        try {
+            window.Show();
+            window.Hide();
+            Check(!Pending() && !timer.IsEnabled, "an untouched window has no idle collection scheduled");
+
+            window.Show();
+            window.SetVerificationContent("**source**", new List<TranslationResult> { new("A", "**result**") }, "");
+            var document = preview.Document;
+            var card = cards.Children[0];
+            Call(window, "SetBusy", true);
+            window.Hide();
+            await Task.Delay(300);
+            Check(Pending() && !timer.IsEnabled, "a busy hidden window postpones idle collection");
+
+            Call(window, "SetBusy", false);
+            Check(timer.IsEnabled, "finishing work while hidden starts the idle delay");
+            window.Show();
+            await Task.Delay(300);
+            Check(Pending() && !timer.IsEnabled && ReferenceEquals(preview.Document, document), "showing the window cancels collection during the delay");
+
+            window.Hide();
+            await Until(() => !Pending());
+            window.Show();
+            Check(source.Text == "**source**" && preview.Visibility == Visibility.Visible &&
+                ReferenceEquals(preview.Document, document) && ReferenceEquals(cards.Children[0], card),
+                "tray collection preserves the source, preview and result when reopened");
+            window.Hide();
+            Check(!timer.IsEnabled && !Pending(), "hiding again without work leaves the one-shot timer stopped");
+
+            window.Show();
+            Call(window, "ClearPanel");
+            Check(source.Text == "" && ReferenceEquals(preview.Document, document), "clearing the editor defers release of the stale preview");
+            window.Hide();
+            await Until(() => !Pending());
+            Check(!ReferenceEquals(preview.Document, document) && preview.Document.Blocks.Count == 0,
+                "tray collection detaches the empty editor's stale preview");
+
+            window.Show();
+            string speech = string.Concat(Enumerable.Repeat("This is a muted reading test. ", 20));
+            window.SetVerificationContent("read", new List<TranslationResult> { new("A", speech) }, "");
+            Click(Find<Button>(cards).Single(button => Equals(button.ToolTip, "朗读")));
+            window.Hide();
+            await Until(() => !Speech.Finished);
+            Check(Pending() && !timer.IsEnabled, "hidden speech playback blocks idle collection");
+            Call(window, "StopSpeech");
+            Check(timer.IsEnabled, "stopping speech starts the idle delay again");
+            await Until(() => !Pending());
+        } finally {
+            Call(window, "StopSpeech");
+            timer.Stop();
+            window.Close();
+        }
+    }
+
     static async Task Verify()
     {
         var before = UserDataHashes();
@@ -574,6 +640,7 @@ internal static class InteractionChecks
                 "settings component button completes real verification and restores controls");
             Check(preferences.Result == null, "component installation does not save settings automatically");
         }
+        await CheckTrayIdleCleanup();
         Check(before.OrderBy(p => p.Key).SequenceEqual(UserDataHashes().OrderBy(p => p.Key)), "settings and history remain byte-for-byte unchanged");
     }
 }

@@ -118,7 +118,7 @@ struct Settings: Codable, Sendable {
         var inWord = false
         for scalar in source.unicodeScalars {
             switch scalar.value {
-            case 0x3040...0x30FF, 0xAC00...0xD7AF:
+            case 0x3040...0x30FA, 0x30FC...0x30FF, 0xAC00...0xD7AF:
                 return PrimaryLanguage
             default:
                 break

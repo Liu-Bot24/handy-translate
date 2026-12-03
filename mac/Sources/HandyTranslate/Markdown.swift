@@ -92,7 +92,7 @@ struct MarkdownContent: View {
         pattern: #"(?<![\\*])(\*{1,3})(?=\S)([^*\n]+?\p{P})\1(?=[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}])"#
     )
 
-    private static func attributes(_ text: String) -> AttributedString {
+    static func attributes(_ text: String) -> AttributedString {
         // CommonMark needs a word boundary after a closing delimiter preceded
         // by punctuation. Insert one for CJK, then remove it from the output.
         let normalized = cjkEmphasis.stringByReplacingMatches(in: text,
@@ -129,9 +129,15 @@ struct MarkdownContent: View {
             let line = raw.trimmed
             index += 1
             if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                let fence = String(line.prefix(3))
+                // A closing fence is at least as long as the opening one and has no info string.
+                let marker = line.first!
+                let width = line.prefix { $0 == marker }.count
+                func closes(_ candidate: String) -> Bool {
+                    let text = candidate.trimmed
+                    return text.count >= width && text.allSatisfy { $0 == marker }
+                }
                 var code: [String] = []
-                while index < lines.count && !lines[index].trimmed.hasPrefix(fence) {
+                while index < lines.count && !closes(lines[index]) {
                     code.append(lines[index])
                     index += 1
                 }

@@ -115,6 +115,12 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         unusedKeys.subtract(removable)
     }
 
+    /// At quit no request will use a replaced key again, so remove it even while busy.
+    func releaseUnusedKeys() {
+        let removable = unusedKeys.subtracting(keyReferences(settings)).filter { Keychain.remove($0) }
+        unusedKeys.subtract(removable)
+    }
+
     func changeSettings(_ change: (inout Settings) -> Void) {
         var next = settings
         change(&next)
@@ -478,7 +484,8 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     static func speechLanguage(_ text: String) -> String {
-        let scalars = text.unicodeScalars
+        // U+30FB also separates transliterated names in Chinese text.
+        let scalars = text.unicodeScalars.filter { $0.value != 0x30FB }
         for (range, language) in [(UInt32(0x3040)...0x30FF, "ja-JP"), (0xAC00...0xD7AF, "ko-KR"),
                                   (0x3400...0x9FFF, "zh-CN"), (0x0400...0x04FF, "ru-RU")] {
             if scalars.contains(where: { range.contains($0.value) }) { return language }

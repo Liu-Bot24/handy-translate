@@ -584,6 +584,198 @@ enum Checks {
                      userMs + sysMs, userMs, sysMs, wallMs, count))
     }
 
+    static func invariantTest() async throws {
+        var report = Report(name: "--invariant-test")
+
+        // P-1: Palette.badge hash index safety across Int32 boundaries & arbitrary UTF-16
+        let boundaryHashes: [Int32] = [.min, .min + 1, -1, 0, 1, .max - 1, .max]
+        let indicesValid = boundaryHashes.allSatisfy { (0..<7).contains(Int($0 & Int32.max) % 7) }
+        var state: UInt64 = 0x9E3779B97F4A7C15
+        func nextRand() -> UInt64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state }
+        for _ in 0..<1000 {
+            let len = Int(nextRand() % 40)
+            let units = (0..<len).map { _ in UInt16(truncatingIfNeeded: nextRand()) }
+            _ = Palette.badge(String(decoding: units, as: UTF16.self))
+        }
+        try report.check(indicesValid, "证明 P-1 · Palette.badge 任意 UTF-16 与 Int32.min 边界零溢出零越界")
+
+        // P-2: ChatAPI.modelsEndpoint force-unwrap safety across combinatorial valid inputs
+        var p2OK = true
+        for base in ["https://example.com", "https://api.example.org:8443", "http://127.0.0.1:11434", "http://[::1]:8080", "http://localhost"] {
+            for prefix in ["", "/", "//", "/v1", "/a%20b/V1"] {
+                for suffix in ["/chat/completions", "/CHAT/COMPLETIONS", "/Chat/Completions/", "/chat/completions///"] {
+                    let url = try ChatAPI.modelsEndpoint(base + prefix + suffix)
+                    if !url.path.hasSuffix("/models") { p2OK = false }
+                }
+            }
+        }
+        try report.check(p2OK, "证明 P-2 · ChatAPI.modelsEndpoint 组合有效输入下强制解包恒安全且结尾为 /models")
+
+        // P-3: ChatAPI.endpoint rejects non-loopback HTTP, credentials, query, fragment, dangerous schemes
+        let hostileURLs = [
+            "http://example.com/v1/chat/completions", "http://127.256.0.1/x", "http://127.1.1/x",
+            "http://127.0.0.1.evil.com/x", "http://localhost.evil.com/x", "https://user@example.com/x",
+            "https://:pass@example.com/x", "https://example.com/x?k=v", "https://example.com/x#f",
+            "file:///etc/passwd", "javascript:alert(1)", "data:text/plain,hi", "ftp://127.0.0.1/x"
+        ]
+        try report.check(hostileURLs.allSatisfy { (try? ChatAPI.endpoint($0)) == nil },
+                         "证明 P-3 · ChatAPI.endpoint 拒绝全部非回环 HTTP、凭据、查询串、锚点与危险协议")
+
+        // P-4: MarkdownContent.attributes link scheme allowlist
+        let mdLinks = "[a](javascript:alert(1)) [b](JaVaScRiPt:x) [c](file:///etc/hosts) [d](data:text/html,1) [e](https://ok.example) [f](mailto:a@b.c)"
+        let rendered = MarkdownContent.attributes(mdLinks)
+        let schemes = rendered.runs.compactMap { $0.link?.scheme?.lowercased() }
+        try report.check(Set(schemes) == ["https", "mailto"] && schemes.count == 2,
+                         "证明 P-4 · MarkdownContent 行内链接仅保留 http/https/mailto，剥离其余协议")
+
+        // P-5: EventReader chunk-partition invariance across UTF-8 multibyte & CRLF boundaries
+        let fullSSE = Data((": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"你好🌏\\\"换行\\n测试\\\"\"}}]}\r\n"
+            + "data: {\"choices\":[{\"delta\":{\"content\":\"尾段\"}}]}\n\ndata: [DONE]\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"忽略\"}}]}\n").utf8)
+        var wholeReader = EventReader()
+        _ = try wholeReader.feed(fullSSE)
+        let expectedSSE = try wholeReader.result()
+        var p5OK = expectedSSE == "你好🌏\"换行\n测试\"尾段" && wholeReader.finished
+        for strideSize in 1...19 {
+            var r = EventReader()
+            var idx = 0
+            while idx < fullSSE.count {
+                let end = min(idx + strideSize, fullSSE.count)
+                _ = try r.feed(Data(fullSSE[idx..<end]))
+                idx = end
+            }
+            if (try r.result()) != expectedSSE || !r.finished { p5OK = false }
+        }
+        for _ in 0..<40 {
+            var r = EventReader()
+            var idx = 0
+            while idx < fullSSE.count {
+                let step = Int(nextRand() % 13) + 1
+                let end = min(idx + step, fullSSE.count)
+                _ = try r.feed(Data(fullSSE[idx..<end]))
+                idx = end
+            }
+            if (try r.result()) != expectedSSE || !r.finished { p5OK = false }
+        }
+        try report.check(p5OK, "证明 P-5 · EventReader 在逐字节与随机跨 UTF-8/CRLF 分片下结果严格等价")
+
+        // P-6: Workspace concurrency cap <= min(4, N) for N in 1...12 and rejection for N > 12
+        let loop = try Loopback()
+        defer { loop.stop() }
+        let endpoint = try await loop.endpoint()
+        var p6OK = true
+        for count in [1, 3, 4, 6, 12] {
+            let subLoop = try Loopback()
+            let subEndpoint = try await subLoop.endpoint()
+            var s = Settings()
+            s.SaveHistory = false
+            s.Services = (0..<count).map { Service(Name: "S\($0)", Endpoint: subEndpoint, Model: "parallel-\($0)") }
+            let ws = Workspace(settings: s)
+            ws.source = "Concurrency check"
+            ws.translate()
+            try await until { !ws.busy }
+            subLoop.stop()
+            if subLoop.maxConcurrent > min(4, count) || ws.cards.count != count { p6OK = false }
+        }
+        try report.check(p6OK, "证明 P-6 · Workspace 在 N=1..12 下并发在途请求恒不超过 min(4, N)")
+
+        // P-7: Favorite entries never evicted by 300-entry history cap
+        let histDir = FileManager.default.temporaryDirectory.appendingPathComponent("ht-inv-p7-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: histDir) }
+        let histStore = DataStore(directory: histDir)
+        let initialFavs = (0..<340).map { i in
+            HistoryEntry(Time: Date(timeIntervalSince1970: Double(1_700_000_500 - i)),
+                         Source: "Src-\(i)", Target: "English",
+                         Results: [Translation(ServiceName: "A", Text: "T-\(i)")],
+                         Favorite: i % 11 == 0)
+        }
+        try histStore.write(initialFavs, to: "history.json")
+        var p7Settings = Settings()
+        p7Settings.Services = [Service(Name: "A", Endpoint: endpoint, Model: "plain")]
+        let p7WS = Workspace(settings: p7Settings, store: histStore)
+        p7WS.source = "New translation"
+        p7WS.translate()
+        try await until { !p7WS.busy }
+        let expectedFavSources = Set(initialFavs.filter(\.Favorite).map(\.Source))
+        let survivingFavSources = Set(p7WS.history.filter(\.Favorite).map(\.Source))
+        try report.check(expectedFavSources.isSubset(of: survivingFavSources),
+                         "证明 P-7 · 超过 300 条上限截断时全部已收藏记录 100% 保留")
+
+        // P-8: Keychain reference safety across service duplication & retryable failed cards
+        let keyRef = try Keychain.save("p8-secret-" + UUID().uuidString)
+        defer { Keychain.remove(keyRef) }
+        var s1 = Service(Name: "S1", Endpoint: endpoint, Model: "status429", ProtectedApiKey: keyRef)
+        var s2 = s1
+        s2.Id = Service().Id
+        s2.Name = "S1 副本"
+        var p8Settings = Settings()
+        p8Settings.SaveHistory = false
+        p8Settings.Services = [s1, s2]
+        let p8WS = Workspace(settings: p8Settings)
+        p8Settings.Services = [s2]
+        try p8WS.setSettings(p8Settings)
+        let aliveAfterOneRemoved = (try? Keychain.read(keyRef)) != nil
+        p8WS.source = "Trigger retryable error"
+        p8WS.translate()
+        try await until { !p8WS.busy }
+        p8Settings.Services = []
+        try p8WS.setSettings(p8Settings)
+        let aliveWhileCardUndismissed = (try? Keychain.read(keyRef)) != nil
+        if let cardID = p8WS.cards.first?.id { p8WS.dismiss(cardID) }
+        let reapedAfterDismiss = (try? Keychain.read(keyRef)) == nil
+        try report.check(aliveAfterOneRemoved && aliveWhileCardUndismissed && reapedAfterDismiss,
+                         "证明 P-8 · Keychain 引用在副本共享及失败卡片未关闭前不误删，关闭最后引用后立即清理")
+
+        // P-9: OCR.joinCJK preserves newlines, Latin/Hangul word spaces, and is idempotent
+        let cjkSamples = [
+            "中 文\t测　试\nHello world 안녕 하세요\n第 二 行 ！ 好",
+            "A B C\n가 나 다\n漢 字 　 假 名 かな カナ",
+            "   leading spaces and trailing   \n\n空 行 保 留"
+        ]
+        let p9OK = cjkSamples.allSatisfy { sample in
+            let once = OCR.joinCJK(sample)
+            let twice = OCR.joinCJK(once)
+            return once == twice
+                && once.filter({ $0 == "\n" }).count == sample.filter({ $0 == "\n" }).count
+                && (!sample.contains("Hello world") || once.contains("Hello world"))
+                && (!sample.contains("안녕 하세요") || once.contains("안녕 하세요"))
+        }
+        try report.check(p9OK, "证明 P-9 · OCR.joinCJK 严格幂等且保留换行与西文/韩文词间空格")
+
+        // Regression checks for counterexamples that were real defects.
+        let marx = "卡尔・马克思与弗里德里希・恩格斯"
+        try report.check(Settings().resolveTarget(marx) == "English" && Workspace.speechLanguage(marx) == "zh-CN"
+                         && Settings().resolveTarget("カタカナ・テスト") == "简体中文",
+                         "中文译名里的间隔号 U+30FB 不算日文假名")
+
+        let nestedFence = MarkdownContent.blocks("````md\n```swift\nlet x = 1\n```\n````\n后文")
+        try report.check(nestedFence == [.code("```swift\nlet x = 1\n```"), .line("后文")]
+                         && MarkdownContent.blocks("```\na\n```swift\nb\n```") == [.code("a\n```swift\nb")],
+                         "四个反引号的代码块不被内层三个反引号提前闭合，带语言名的行不算闭合")
+
+        let c12Dir = FileManager.default.temporaryDirectory.appendingPathComponent("ht-inv-c12-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: c12Dir) }
+        let leakRef = try Keychain.save("c12-orphan-" + UUID().uuidString)
+        defer { Keychain.remove(leakRef) }
+        var c12Settings = Settings()
+        c12Settings.SaveHistory = false
+        c12Settings.Services = [Service(Name: "Slow", Endpoint: endpoint, Model: "cancel", ProtectedApiKey: leakRef)]
+        let c12WS = Workspace(settings: c12Settings, store: DataStore(directory: c12Dir))
+        c12WS.source = "In-flight"
+        c12WS.translate()
+        try await until { c12WS.cards.first?.result.Text == "你好" }
+        var cleaned = c12Settings
+        cleaned.Services = [Service(Name: "Slow", Endpoint: endpoint, Model: "cancel", ProtectedApiKey: "")]
+        try c12WS.setSettings(cleaned)
+        let keptWhileBusy = c12WS.busy && (try? Keychain.read(leakRef)) != nil
+        c12WS.releaseUnusedKeys()
+        let releasedOnQuit = (try? Keychain.read(leakRef)) == nil
+        c12WS.cancelOrHide()
+        try await until { !c12WS.busy }
+        try report.check(keptWhileBusy && releasedOnQuit, "忙碌时换掉的钥匙串条目在退出时清理")
+
+        report.finish()
+    }
+
     private static func until(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {

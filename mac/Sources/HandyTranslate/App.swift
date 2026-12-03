@@ -19,7 +19,8 @@ struct HandyTranslate {
                     case "--smoke": try await Checks.smoke()
                     case "--bench-stream": try await Checks.benchStream(arguments.dropFirst().first)
                     case "--bench-sse-server": try await Checks.benchSSEServer()
-                    default: throw MessageError("用法：HandyTranslate [--self-test | --interaction-test | --render-ui <目录> | --smoke | --bench-stream [URL]]")
+                    case "--invariant-test": try await Checks.invariantTest()
+                    default: throw MessageError("用法：HandyTranslate [--self-test | --interaction-test | --render-ui <目录> | --smoke | --invariant-test | --bench-stream [URL]]")
                     }
                     exit(EXIT_SUCCESS)
                 } catch {
@@ -117,7 +118,10 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { finish() }
+    func applicationWillTerminate(_ notification: Notification) {
+        model.releaseUnusedKeys()
+        finish()
+    }
 
     func finish() {
         hotkeys?.stop()

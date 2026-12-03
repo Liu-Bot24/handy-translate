@@ -469,8 +469,24 @@ enum Checks {
         try await until { !model.busy && model.cards.first?.result.Error != nil }
         try await click(768, 303)
         try report.check(model.cards.first?.dismissed == true && server.requests.count == 3, "点击关闭按钮只关闭失败卡片")
+        // With keyboard navigation turned on in System Settings, a new window must not open with its first
+        // button focused (a blue ring around it); Tab still moves focus.
+        func opened(_ title: String) -> NSWindow? { NSApp.windows.first { $0.title == title && $0.isVisible } }
         desktop.showHistory()
+        try await Task.sleep(for: .milliseconds(600))
+        let history = opened("历史与收藏 · 随手译")
+        let historyClear = history != nil && history?.firstResponder === history
         desktop.showSettings()
+        try await Task.sleep(for: .milliseconds(600))
+        let settingsWindow = opened("设置 · 随手译")
+        let settingsClear = settingsWindow != nil && settingsWindow?.firstResponder === settingsWindow
+        history?.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(400))
+        let historyAgain = history?.firstResponder === history
+        try report.check(historyClear && settingsClear && historyAgain, "历史和设置窗口打开时不自动聚焦第一个按钮")
+        history?.selectNextKeyView(nil)
+        try await Task.sleep(for: .milliseconds(200))
+        try report.check(history?.firstResponder !== history, "按 Tab 仍可把焦点移到按钮上")
         try report.check(NSApp.windows.contains { $0.title == "设置 · 随手译" && $0.isVisible } &&
                          NSApp.windows.contains { $0.title == "历史与收藏 · 随手译" && $0.isVisible }, "历史和设置窗口实际显示")
         desktop.mainWindow?.performClose(nil)

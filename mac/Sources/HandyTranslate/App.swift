@@ -91,8 +91,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
             if paused { self.hotkeys?.stop(); self.hotkeys = nil } else { self.registerShortcuts(report: false) }
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem?.button?.image = NSImage(systemSymbolName: "translate", accessibilityDescription: "随手译")
-        statusItem?.button?.image?.isTemplate = true
+        statusItem?.button?.image = MenuBarIcon.make()
         statusItem?.button?.toolTip = "随手译"
         statusItem?.menu = makeStatusMenu()
 
@@ -145,25 +144,27 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
 
     @objc func showHistory() {
         model.loadHistory()
-        if historyWindow?.isVisible != true {
+        let created = historyWindow?.isVisible != true
+        if created {
             historyWindow = window("历史与收藏 · 随手译", size: CGSize(width: 920, height: 620),
                                    minimum: CGSize(width: 640, height: 420),
                                    root: HistoryView(app: model, fixture: false, close: { [weak self] in
                                        self?.historyWindow?.close()
                                    }))
         }
-        show(historyWindow)
+        show(historyWindow, clearFocus: created)
     }
 
     @objc func showSettings() {
-        if settingsWindow?.isVisible != true {
+        let created = settingsWindow?.isVisible != true
+        if created {
             settingsWindow = window("设置 · 随手译", size: CGSize(width: 860, height: 720),
                                     minimum: CGSize(width: 660, height: 480),
                                     root: SettingsView(app: model, close: { [weak self] in
                                         self?.settingsWindow?.close()
                                     }))
         }
-        show(settingsWindow)
+        show(settingsWindow, clearFocus: created)
     }
 
     private func window<Content: View>(_ title: String, size: CGSize, minimum: CGSize, root: Content) -> NSWindow {
@@ -186,10 +187,13 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
         return window
     }
 
-    private func show(_ window: NSWindow?) {
+    /// With keyboard navigation turned on, a new window would open with its first button focused and
+    /// ringed; clearFocus leaves nothing focused until the user presses Tab.
+    private func show(_ window: NSWindow?, clearFocus: Bool = false) {
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        if clearFocus { DispatchQueue.main.async { [weak window] in window?.makeFirstResponder(nil) } }
     }
 
     /// Registers the shortcuts in the current settings, replacing any registered before.

@@ -391,7 +391,8 @@ public static class TranslationEngine
         bool inWord = false;
         foreach (var rune in text.EnumerateRunes()) {
             int c = rune.Value;
-            if (c is >= 0x3040 and <= 0x30FF or >= 0xAC00 and <= 0xD7AF) return settings.PrimaryLanguage;
+            // U+30FB also separates transliterated names in Chinese text, so it is not kana here.
+            if (c is (>= 0x3040 and <= 0x30FF and not 0x30FB) or (>= 0xAC00 and <= 0xD7AF)) return settings.PrimaryLanguage;
             if (!Rune.IsLetter(rune)) { inWord = false; continue; }
             // Basic/Extension A, compatibility ideographs and letters in the two supplementary ideographic planes.
             if (c is >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF or >= 0xF900 and <= 0xFAFF or >= 0x20000 and <= 0x3FFFF) {

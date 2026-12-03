@@ -120,7 +120,7 @@ struct MainView: View {
                     TextEditor(text: $app.source)
                         .font(.ht(15))
                         .scrollContentBackground(.hidden)
-                        .background(.clear)
+                        .background(AutohidingScrollBar())
                         .focused($editorFocused)
                         .disabled(app.busy)
                         .accessibilityLabel("原文")

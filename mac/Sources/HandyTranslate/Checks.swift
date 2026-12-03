@@ -403,6 +403,12 @@ enum Checks {
         let focusDeadline = ContinuousClock.now + .seconds(2)
         while !window.isKeyWindow, ContinuousClock.now < focusDeadline { try await Task.sleep(for: .milliseconds(50)) }
         guard window.isKeyWindow else { throw MessageError("主窗口未能成为活动窗口：前台可能有系统对话框，关掉后重试") }
+        func textScrollViews(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView, scroll.documentView is NSTextView { return [scroll] }
+            return view.subviews.flatMap(textScrollViews)
+        }
+        let editors = window.contentView.map(textScrollViews) ?? []
+        try report.check(!editors.isEmpty && editors.allSatisfy(\.autohidesScrollers), "原文输入框的滚动条在文字未溢出时隐藏")
         let server = try Loopback()
         defer { server.stop() }
         let endpoint = try await server.endpoint()

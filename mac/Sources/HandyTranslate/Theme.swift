@@ -267,6 +267,44 @@ struct WindowDragArea: NSViewRepresentable {
     }
 }
 
+/// TextEditor keeps its scroll bar track visible when scroll bars are set to always show (or a mouse
+/// is connected), leaving an empty strip beside short text. This lets AppKit hide it until text overflows.
+struct AutohidingScrollBar: NSViewRepresentable {
+    func makeNSView(context: Context) -> Finder { Finder() }
+    func updateNSView(_ nsView: Finder, context: Context) { nsView.apply() }
+
+    final class Finder: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        /// The editor's scroll view is a sibling, so look in the nearest ancestors that contain one.
+        func apply() {
+            Task { @MainActor [weak self] in
+                var node = self?.superview
+                for _ in 0..<6 {
+                    guard let current = node else { return }
+                    let found = Self.textScrollViews(in: current)
+                    if !found.isEmpty {
+                        for view in found where !view.autohidesScrollers {
+                            view.autohidesScrollers = true
+                            view.tile()
+                        }
+                        return
+                    }
+                    node = current.superview
+                }
+            }
+        }
+
+        private static func textScrollViews(in view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView, scroll.documentView is NSTextView { return [scroll] }
+            return view.subviews.flatMap(textScrollViews)
+        }
+    }
+}
+
 struct KeyLabel: View {
     @Environment(\.colorScheme) private var scheme
     let label: String

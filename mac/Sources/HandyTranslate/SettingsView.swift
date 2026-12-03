@@ -175,6 +175,7 @@ struct SettingsView: View {
                                 .padding(12).frame(height: 92).modifier(FieldBorder(p: p))
                         } else {
                             TextEditor(text: service.SystemPrompt).font(.ht(13)).scrollContentBackground(.hidden)
+                                .background(AutohidingScrollBar())
                                 .padding(7).frame(height: 92).modifier(FieldBorder(p: p))
                         }
                     }

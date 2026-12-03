@@ -3,10 +3,41 @@ import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
+final class CardStream: ObservableObject {
+    @Published var paragraphs: [String] = []
+    @Published var tail = ""
+    @Published var empty = true
+    private var parsedUTF8 = 0
+
+    func update(_ text: String) {
+        let utf8 = text.utf8
+        if utf8.count < parsedUTF8 {
+            paragraphs = []
+            parsedUTF8 = 0
+        }
+        var start = utf8.index(utf8.startIndex, offsetBy: parsedUTF8)
+        var added: [String] = []
+        while let nl = utf8[start...].firstIndex(of: 10) {
+            var end = nl
+            if end > start, utf8[utf8.index(before: end)] == 13 { end = utf8.index(before: end) }
+            added.append(String(decoding: utf8[start..<end], as: UTF8.self))
+            start = utf8.index(after: nl)
+            parsedUTF8 = utf8.distance(from: utf8.startIndex, to: start)
+        }
+        if !added.isEmpty { paragraphs.append(contentsOf: added) }
+        let nextTail = String(decoding: utf8[start...], as: UTF8.self)
+        if tail != nextTail { tail = nextTail }
+        let nextEmpty = text.isEmpty
+        if empty != nextEmpty { empty = nextEmpty }
+    }
+}
+
 struct ResultCard: Identifiable {
     let id: String
     var result: Translation
     var service: Service? = nil
+    var stream: CardStream? = nil
     var generating = false
     var cancelled = false
     var folded = false
@@ -20,7 +51,11 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var source = ""
     @Published var focusRequest = UUID()
     @Published var target = "自动"
-    @Published var cards: [ResultCard] = []
+    private var _cards: [ResultCard] = []
+    var cards: [ResultCard] {
+        get { _cards }
+        set { objectWillChange.send(); _cards = newValue }
+    }
     @Published var history: [HistoryEntry] = []
     @Published var status = ""
     @Published var busy = false
@@ -220,32 +255,38 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     private func beginCard(_ id: String, name: String, service: Service? = nil) {
-        let card = ResultCard(id: id, result: Translation(ServiceName: name, Text: ""), service: service, generating: true)
+        let card = ResultCard(id: id, result: Translation(ServiceName: name, Text: ""),
+                              service: service, stream: CardStream(), generating: true)
         if let index = cards.firstIndex(where: { $0.id == id }) { cards[index] = card }
         else { cards.append(card) }
     }
 
     private func updatePartial(_ id: String, _ text: String) {
-        guard let index = cards.firstIndex(where: { $0.id == id && $0.generating }) else { return }
-        cards[index].result.Text = text
+        guard let index = _cards.firstIndex(where: { $0.id == id && $0.generating }) else { return }
+        _cards[index].result.Text = text
+        _cards[index].stream?.update(text)
     }
 
     private func finishCard(_ id: String, answer: ChatAnswer, start: ContinuousClock.Instant) {
-        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
-        cards[index].generating = false
-        cards[index].result.Text = answer.text
-        cards[index].result.elapsed = milliseconds(start.duration(to: .now))
-        cards[index].result.first = answer.first
+        guard let index = _cards.firstIndex(where: { $0.id == id }) else { return }
+        objectWillChange.send()
+        _cards[index].generating = false
+        _cards[index].stream = nil
+        _cards[index].result.Text = answer.text
+        _cards[index].result.elapsed = milliseconds(start.duration(to: .now))
+        _cards[index].result.first = answer.first
     }
 
     private func failCard(_ id: String, error: Error, start: ContinuousClock.Instant) {
-        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
-        cards[index].generating = false
-        cards[index].result.elapsed = milliseconds(start.duration(to: .now))
+        guard let index = _cards.firstIndex(where: { $0.id == id }) else { return }
+        objectWillChange.send()
+        _cards[index].generating = false
+        _cards[index].stream = nil
+        _cards[index].result.elapsed = milliseconds(start.duration(to: .now))
         if Task.isCancelled || error is CancellationError {
-            cards[index].cancelled = true
+            _cards[index].cancelled = true
         } else {
-            cards[index].result.Error = error.localizedDescription
+            _cards[index].result.Error = error.localizedDescription
         }
     }
 

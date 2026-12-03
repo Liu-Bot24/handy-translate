@@ -17,7 +17,9 @@ struct HandyTranslate {
                     case "--render-ui" where arguments.count == 2:
                         try await UIRenders.render(URL(fileURLWithPath: arguments[1], isDirectory: true))
                     case "--smoke": try await Checks.smoke()
-                    default: throw MessageError("用法：HandyTranslate [--self-test | --interaction-test | --render-ui <目录> | --smoke]")
+                    case "--bench-stream": try await Checks.benchStream(arguments.dropFirst().first)
+                    case "--bench-sse-server": try await Checks.benchSSEServer()
+                    default: throw MessageError("用法：HandyTranslate [--self-test | --interaction-test | --render-ui <目录> | --smoke | --bench-stream [URL]]")
                     }
                     exit(EXIT_SUCCESS)
                 } catch {

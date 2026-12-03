@@ -211,6 +211,8 @@ struct MainView: View {
             }
             if let error = result.Error {
                 Text(error).font(.ht(13)).foregroundStyle(p.danger)
+            } else if card.generating, !card.folded, let stream = card.stream {
+                StreamingCardText(stream: stream).textSelection(.enabled)
             } else if !result.Text.isEmpty {
                 FoldedContent(folded: card.folded) {
                     if app.settings.MarkdownResults && !card.generating {
@@ -253,9 +255,36 @@ private struct FoldedContent<Content: View>: View {
     }
 }
 
+private struct FrozenParagraph: View, Equatable {
+    let text: String
+    var body: some View {
+        Text(text.isEmpty ? " " : text).font(.ht(15)).lineSpacing(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct StreamingCardText: View {
+    @ObservedObject var stream: CardStream
+
+    var body: some View {
+        if !stream.empty {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(stream.paragraphs.enumerated()), id: \.offset) { _, line in
+                    FrozenParagraph(text: line).equatable()
+                }
+                if !stream.tail.isEmpty || !stream.paragraphs.isEmpty {
+                    Text(stream.tail.isEmpty ? " " : stream.tail).font(.ht(15)).lineSpacing(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+
 private struct BusyIndicator: View {
     @Environment(\.colorScheme) private var scheme
     let fixture: Bool
+    @ViewState private var moving = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -263,11 +292,15 @@ private struct BusyIndicator: View {
             if fixture {
                 Capsule().fill(p.accent).frame(width: geometry.size.width * 0.28)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { time in
-                    let phase = time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-                    Capsule().fill(p.accent).frame(width: geometry.size.width * 0.28)
-                        .offset(x: (phase * 1.28 - 0.28) * geometry.size.width)
-                }.clipped()
+                Capsule().fill(p.accent).frame(width: geometry.size.width * 0.28)
+                    .offset(x: (moving ? 1.0 : -0.28) * geometry.size.width)
+                    .onAppear {
+                        moving = false
+                        withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) {
+                            moving = true
+                        }
+                    }
+                    .clipped()
             }
         }
     }

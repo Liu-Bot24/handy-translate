@@ -439,6 +439,151 @@ enum Checks {
         report.finish()
     }
 
+    static func benchFrames() -> [Data] {
+        let unit = Array(("好用的翻译工具应当在后台安静待命，不打断阅读与写作的节奏。"
+            + "当用户选中一段长文或技术文档、按下快捷键时，客户端建立流式连接并逐步呈现译文，"
+            + "同时保持低内存占用与极低的处理器开销，使排版、滚动与复制始终顺畅自然。\n\n"))
+        let chars = (0..<16650).map { unit[$0 % unit.count] }
+        var frames: [Data] = []
+        frames.reserveCapacity(3433)
+        var pos = 0
+        for index in 0..<3432 {
+            let step = index < 2922 ? 5 : 4
+            let piece = String(chars[pos..<(pos + step)])
+            pos += step
+            let json = try! JSONSerialization.data(withJSONObject: ["choices": [["delta": ["content": piece]]]])
+            var sse = Data("data: ".utf8)
+            sse.append(json)
+            sse.append(Data("\n\n".utf8))
+            var chunk = Data("\(String(sse.count, radix: 16))\r\n".utf8)
+            chunk.append(sse)
+            chunk.append(Data("\r\n".utf8))
+            frames.append(chunk)
+        }
+        let done = Data("data: [DONE]\n\n".utf8)
+        frames.append(Data("\(String(done.count, radix: 16))\r\ndata: [DONE]\n\n\r\n0\r\n\r\n".utf8))
+        return frames
+    }
+
+    static func benchSSEServer() async throws {
+        let frames = benchFrames()
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let parameters = NWParameters(tls: nil, tcp: tcp)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let queue = DispatchQueue(label: "HandyTranslate.BenchSSE")
+        let listener = try NWListener(using: parameters)
+        let header = Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".utf8)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, error in
+                guard error == nil else { connection.cancel(); return }
+                connection.send(content: header, completion: .contentProcessed { sendError in
+                    guard sendError == nil else { connection.cancel(); return }
+                    @Sendable func step(_ idx: Int, _ deadline: DispatchTime) {
+                        guard idx < frames.count else { connection.cancel(); return }
+                        let next = idx < 3432 ? deadline + .milliseconds(5) : deadline
+                        queue.asyncAfter(deadline: next) {
+                            connection.send(content: frames[idx], completion: .contentProcessed { err in
+                                if err == nil { step(idx + 1, next) } else { connection.cancel() }
+                            })
+                        }
+                    }
+                    step(0, .now())
+                })
+            }
+        }
+        listener.start(queue: queue)
+        defer { listener.cancel() }
+        for _ in 0..<200 {
+            if let port = listener.port, port.rawValue != 0 {
+                FileHandle.standardOutput.write(Data("ENDPOINT http://127.0.0.1:\(port)/v1/chat/completions\n".utf8))
+                try await Task.sleep(for: .seconds(3600))
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw MessageError("SSE 基准服务未启动")
+    }
+
+    static func benchStream(_ externalEndpoint: String?) async throws {
+        var child: Process?
+        let endpoint: String
+        if let externalEndpoint {
+            endpoint = externalEndpoint
+        } else {
+            let proc = Process()
+            let pipe = Pipe()
+            proc.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            proc.arguments = ["--bench-sse-server"]
+            proc.standardOutput = pipe
+            try proc.run()
+            child = proc
+            var line = Data()
+            while !line.contains(10) {
+                let byte = pipe.fileHandleForReading.readData(ofLength: 1)
+                if byte.isEmpty { throw MessageError("SSE 子进程提前退出") }
+                line.append(byte)
+            }
+            let text = String(decoding: line, as: UTF8.self).trimmed
+            guard text.hasPrefix("ENDPOINT ") else { throw MessageError("无法读取 SSE 地址") }
+            endpoint = String(text.dropFirst(9)).trimmed
+        }
+        defer { child?.terminate() }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ht-bench-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        NSApp.setActivationPolicy(.accessory)
+        let desktop = DesktopApp(store: DataStore(directory: directory), integrate: false)
+        defer { desktop.finish() }
+        desktop.start()
+        guard let window = desktop.mainWindow else { throw MessageError("主窗口未打开") }
+        let model = desktop.model
+        model.settings.StreamOutput = true
+        model.settings.SaveHistory = true
+        model.settings.Services = [Service(Name: "Index-Translate-9B", Endpoint: endpoint, Model: "Index-Translate-9B")]
+        model.source = "Long streaming benchmark fixture source text."
+        try await Task.sleep(for: .milliseconds(250))
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        func toMs(_ tv: timeval) -> Double { Double(tv.tv_sec) * 1000.0 + Double(tv.tv_usec) / 1000.0 }
+        var r0 = rusage()
+        getrusage(RUSAGE_SELF, &r0)
+        let wall0 = ContinuousClock.now
+
+        let location = NSPoint(x: 744, y: window.frame.height - 213)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw MessageError("无法生成点击事件") }
+            NSApp.postEvent(event, atStart: false)
+        }
+        let deadline = ContinuousClock.now + .seconds(120)
+        while !model.busy {
+            guard ContinuousClock.now < deadline else { throw MessageError("翻译未启动") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        while model.busy || model.cards.first?.generating == true {
+            guard ContinuousClock.now < deadline else { throw MessageError("流式基准超时") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        var r1 = rusage()
+        getrusage(RUSAGE_SELF, &r1)
+        let wallMs = milliseconds(wall0.duration(to: .now))
+        let count = model.cards.first?.result.Text.count ?? 0
+        guard count == 16650, model.cards.first?.result.Error == nil else {
+            throw MessageError("译文字数异常：\(count)，错误：\(model.cards.first?.result.Error ?? "无")")
+        }
+        let userMs = toMs(r1.ru_utime) - toMs(r0.ru_utime)
+        let sysMs = toMs(r1.ru_stime) - toMs(r0.ru_stime)
+        print(String(format: "BENCH_STREAM cpu_ms=%.2f user_ms=%.2f sys_ms=%.2f wall_ms=%d chars=%d deltas=3432",
+                     userMs + sysMs, userMs, sysMs, wallMs, count))
+    }
+
     private static func until(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {

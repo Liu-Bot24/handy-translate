@@ -43,12 +43,13 @@ private func responseText(_ object: Any, field: String) -> String? {
 
 struct EventReader {
     private var line = Data()
-    private(set) var text = ""
+    private var utf8Text: [UInt8] = []
     private(set) var received = false
     private(set) var finished = false
+    var text: String { String(decoding: utf8Text, as: UTF8.self) }
 
     mutating func feed(_ chunk: Data) throws -> Bool {
-        let before = text.utf8.count
+        let before = utf8Text.count
         var start = chunk.startIndex
         while !finished, let newline = chunk[start...].firstIndex(of: 10) {
             line.append(contentsOf: chunk[start..<newline])
@@ -56,7 +57,7 @@ struct EventReader {
             start = chunk.index(after: newline)
         }
         if !finished { line.append(contentsOf: chunk[start...]) }
-        return text.utf8.count != before
+        return utf8Text.count != before
     }
 
     mutating func result() throws -> String {
@@ -68,17 +69,19 @@ struct EventReader {
     private mutating func parseLine() throws {
         defer { line.removeAll(keepingCapacity: true) }
         guard line.starts(with: "data:".utf8) else { return }
-        let value = String(decoding: line.dropFirst(5), as: UTF8.self).trimmed
-        if value == "[DONE]" { finished = true; return }
-        if value.isEmpty { return }
-        let object = try JSONSerialization.jsonObject(with: Data(value.utf8))
+        var slice = line.dropFirst(5)
+        while let b = slice.first, b == 32 || b == 9 || b == 13 || b == 10 { slice = slice.dropFirst() }
+        while let b = slice.last, b == 32 || b == 9 || b == 13 || b == 10 { slice = slice.dropLast() }
+        if slice.isEmpty { return }
+        if slice.elementsEqual("[DONE]".utf8) { finished = true; return }
+        let object = try JSONSerialization.jsonObject(with: Data(slice))
         if let error = (object as? [String: Any])?["error"] {
             let message = (error as? [String: Any])?["message"] as? String ?? String(describing: error)
             throw MessageError("服务返回错误：" + message)
         }
         if let piece = responseText(object, field: "delta") ?? responseText(object, field: "message") {
             received = true
-            text += piece
+            utf8Text.append(contentsOf: piece.utf8)
         }
     }
 }
@@ -93,23 +96,33 @@ private enum HTTPEvent: Sendable {
 private final class HTTPRead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let limit = 32 * 1024 * 1024
     private let continuation: AsyncThrowingStream<HTTPEvent, Error>.Continuation
-    private var bytes = 0  // Only the serial URLSession delegate queue accesses this counter.
+    private let queue: DispatchQueue
+    private var bytes = 0
+    private var isSSE = false
+    private var sentFirst = false
+    private var pending = Data()
+    private var flushScheduled = false
 
-    private init(_ continuation: AsyncThrowingStream<HTTPEvent, Error>.Continuation) {
+    private init(_ continuation: AsyncThrowingStream<HTTPEvent, Error>.Continuation, queue: DispatchQueue) {
         self.continuation = continuation
+        self.queue = queue
     }
 
     static func start(_ request: URLRequest, idle: TimeInterval, total: TimeInterval)
         -> (AsyncThrowingStream<HTTPEvent, Error>, @Sendable () -> Void) {
         let (stream, continuation) = AsyncThrowingStream<HTTPEvent, Error>.makeStream()
+        let queue = DispatchQueue(label: "HandyTranslate.HTTP")
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.underlyingQueue = queue
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = idle
         config.timeoutIntervalForResource = total
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpShouldSetCookies = false
-        let session = URLSession(configuration: config, delegate: HTTPRead(continuation), delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: HTTPRead(continuation, queue: queue), delegateQueue: delegateQueue)
         let task = session.dataTask(with: request)
-        let timer = DispatchSource.makeTimerSource()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + total)
         timer.setEventHandler {
             continuation.finish(throwing: MessageError("请求超时"))
@@ -125,6 +138,14 @@ private final class HTTPRead: NSObject, URLSessionDataDelegate, @unchecked Senda
         return (stream, stop)
     }
 
+    private func flushPending() {
+        flushScheduled = false
+        guard !pending.isEmpty else { return }
+        let chunk = pending
+        pending = Data()
+        continuation.yield(.bytes(chunk))
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
@@ -138,6 +159,7 @@ private final class HTTPRead: NSObject, URLSessionDataDelegate, @unchecked Senda
             completionHandler(.cancel)
             return
         }
+        isSSE = http.mimeType == "text/event-stream"
         continuation.yield(.response(http.statusCode, http.mimeType))
         if (200...299).contains(http.statusCode), http.expectedContentLength > Self.limit {
             continuation.finish(throwing: MessageError("响应内容过大"))
@@ -150,14 +172,32 @@ private final class HTTPRead: NSObject, URLSessionDataDelegate, @unchecked Senda
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         bytes += data.count
         if bytes > Self.limit {
+            pending = Data()
             continuation.finish(throwing: MessageError("响应内容过大"))
             dataTask.cancel()
-        } else {
+        } else if !isSSE {
             continuation.yield(.bytes(data))
+        } else {
+            pending.append(data)
+            var immediate = pending.count >= 32768
+            if !immediate, !sentFirst, let r = pending.range(of: Data("data:".utf8)), pending[r.upperBound...].contains(10) {
+                sentFirst = true
+                immediate = true
+            }
+            if !immediate, let r = pending.range(of: Data("[DONE]".utf8)), pending[r.upperBound...].contains(10) {
+                immediate = true
+            }
+            if immediate {
+                flushPending()
+            } else if !flushScheduled {
+                flushScheduled = true
+                queue.asyncAfter(deadline: .now() + .milliseconds(80)) { [weak self] in self?.flushPending() }
+            }
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if error == nil { flushPending() }
         continuation.finish(throwing: error)
     }
 }

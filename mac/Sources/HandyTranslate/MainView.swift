@@ -186,7 +186,7 @@ struct MainView: View {
                         }
                         Text(result.ServiceName).font(.ht(13, heading: true))
                             .foregroundStyle(failed ? p.danger : p.muted).lineLimit(1)
-                        if let timing = result.timing, !failed && !card.cancelled {
+                        if let timing = result.timing, !card.cancelled {
                             Text(timing).font(.ht(11.5)).foregroundStyle(p.faint).lineLimit(1).layoutPriority(1)
                         }
                         if card.generating || card.cancelled {
@@ -202,11 +202,14 @@ struct MainView: View {
                 if failed || card.cancelled {
                     IconButton(icon: "xmark", tip: "关闭") { app.dismiss(card.id) }
                 } else if !card.generating {
-                    IconButton(icon: "M", tip: "Markdown 渲染", active: app.settings.MarkdownResults, literal: true) {
-                        app.changeSettings { $0.MarkdownResults.toggle() }
+                    // OCR output is shown and read as recognized, never as Markdown.
+                    if !card.isOCR {
+                        IconButton(icon: "M", tip: "Markdown 渲染", active: app.settings.MarkdownResults, literal: true) {
+                            app.changeSettings { $0.MarkdownResults.toggle() }
+                        }
                     }
                     IconButton(icon: "doc.on.doc", tip: "复制") { copyText(result.Text) }
-                    speaker(result.Text, id: card.id, markdown: app.settings.MarkdownResults)
+                    speaker(result.Text, id: card.id, markdown: app.settings.MarkdownResults && !card.isOCR)
                 }
             }
             if let error = result.Error {
@@ -215,7 +218,7 @@ struct MainView: View {
                 StreamingCardText(stream: stream).textSelection(.enabled)
             } else if !result.Text.isEmpty {
                 FoldedContent(folded: card.folded) {
-                    if app.settings.MarkdownResults && !card.generating {
+                    if app.settings.MarkdownResults && !card.generating && !card.isOCR {
                         MarkdownContent(text: result.Text)
                     } else {
                         Text(result.Text).font(.ht(15)).lineSpacing(2)

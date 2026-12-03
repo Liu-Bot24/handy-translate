@@ -425,6 +425,8 @@ private struct ModelField: View {
             if !items.isEmpty {
                 SelectField(value: $chosen, items: [("", "选择模型")] + items.map { ($0, $0) })
                     .onChange(of: chosen) { _, value in if !value.isEmpty { model = value } }
+                    // A hand-edited model no longer matches the list choice, so picking it again applies it.
+                    .onChange(of: model) { _, value in if chosen != value { chosen = items.contains(value) ? value : "" } }
             }
             if !status.isEmpty { Text(status).font(.ht(12)).foregroundStyle(Palette(scheme).muted) }
         }

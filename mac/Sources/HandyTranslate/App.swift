@@ -119,6 +119,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
+        model.cancelForQuit()
         model.releaseUnusedKeys()
         finish()
     }

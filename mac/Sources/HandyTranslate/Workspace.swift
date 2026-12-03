@@ -110,10 +110,15 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private func reapKeys() {
         guard !busy else { return }
-        let inUse = keyReferences(settings).union(cards.compactMap { $0.dismissed ? nil : $0.service?.ProtectedApiKey })
+        // Only a failed or cancelled card can ask its service again.
+        let retryable = cards.filter { !$0.dismissed && ($0.cancelled || $0.result.Error != nil) }
+        let inUse = keyReferences(settings).union(retryable.compactMap { $0.service?.ProtectedApiKey })
         let removable = unusedKeys.subtracting(inUse).filter { Keychain.remove($0) }
         unusedKeys.subtract(removable)
     }
+
+    /// At quit: stop the running task, which also stops a running Tesseract.
+    func cancelForQuit() { operation?.cancel() }
 
     /// At quit no request will use a replaced key again, so remove it even while busy.
     func releaseUnusedKeys() {
@@ -414,7 +419,8 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if Task.isCancelled { self.status = "已取消"; return }
             if self.cards.first?.result.Error != nil { self.status = "图片翻译失败"; return }
             self.status = recognitionError.map { "原文识别失败：" + $0 } ?? ""
-            self.runSource = self.source.trimmed.isEmpty ? "（图片）" : self.source
+            // Text streamed before a failed recognition is incomplete, so history keeps the placeholder.
+            self.runSource = recognitionError != nil || self.source.trimmed.isEmpty ? "（图片）" : self.source
             self.saveRun()
         }
     }

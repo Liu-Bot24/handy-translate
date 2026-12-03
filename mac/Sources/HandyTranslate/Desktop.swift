@@ -99,8 +99,15 @@ enum SelectionReader {
               NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.processIdentifier else { return "" }
         let board = NSPasteboard.general
         let before = board.changeCount
-        let snapshot = (board.pasteboardItems ?? []).map { item in
-            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+        // Copying replaces the clipboard, so go on only if all of it can be put back.
+        var snapshot: [[(NSPasteboard.PasteboardType, Data)]] = []
+        for item in board.pasteboardItems ?? [] {
+            var values: [(NSPasteboard.PasteboardType, Data)] = []
+            for type in item.types {
+                guard let data = item.data(forType: type) else { throw MessageError("无法读取选中文字，请复制后按 ⌥C 翻译") }
+                values.append((type, data))
+            }
+            snapshot.append(values)
         }
         guard board.changeCount == before else { return "" }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: true),

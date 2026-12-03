@@ -271,8 +271,8 @@ enum Checks {
         var value = Settings()
         value.Services = [Service(Name: "失败示例", Endpoint: endpoint, Model: "error"),
                           Service(Name: "流式示例", Endpoint: endpoint, Model: "split")]
-        let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".handytranslate-test-" + UUID().uuidString, isDirectory: true)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("handytranslate-test-" + UUID().uuidString, isDirectory: true)
         defer { if FileManager.default.fileExists(atPath: directory.path) { try? FileManager.default.removeItem(at: directory) } }
         let store = DataStore(directory: directory)
         let model = Workspace(settings: value, store: store)
@@ -313,7 +313,8 @@ enum Checks {
         model.settings.Services = [Service(Name: "取消示例", Endpoint: endpoint, Model: "cancel")]
         model.translate()
         try await until { model.cards.first?.result.Text == "你好" }
-        try report.check(model.cards.first?.generating == true, "等待中显示增量文字")
+        try report.check(model.cards.first?.generating == true && model.cards.first?.stream?.tail == "你好",
+                         "等待中显示增量文字")
         model.cancelOrHide()
         try await until { !model.busy }
         try report.check(model.status == "已取消" && model.cards.first?.cancelled == true && model.cards.first?.result.Text == "你好",
@@ -397,6 +398,11 @@ enum Checks {
         defer { duplicate.stop() }
         try report.check(duplicate.conflicts == Set(Shortcut.allCases), "重复注册标为被占用")
         guard let window = desktop.mainWindow else { throw MessageError("主窗口未打开") }
+        // An inactive window takes a card click as activation only, so the clicks below need focus.
+        // A system dialog in front (e.g. a keychain prompt) blocks activation.
+        let focusDeadline = ContinuousClock.now + .seconds(2)
+        while !window.isKeyWindow, ContinuousClock.now < focusDeadline { try await Task.sleep(for: .milliseconds(50)) }
+        guard window.isKeyWindow else { throw MessageError("主窗口未能成为活动窗口：前台可能有系统对话框，关掉后重试") }
         let server = try Loopback()
         defer { server.stop() }
         let endpoint = try await server.endpoint()
@@ -575,7 +581,7 @@ enum Checks {
         getrusage(RUSAGE_SELF, &r1)
         let wallMs = milliseconds(wall0.duration(to: .now))
         let count = model.cards.first?.result.Text.count ?? 0
-        guard count == 16650, model.cards.first?.result.Error == nil else {
+        guard count == 16650, model.cards.first?.result.Error == nil, model.cards.first?.result.first != nil else {
             throw MessageError("译文字数异常：\(count)，错误：\(model.cards.first?.result.Error ?? "无")")
         }
         let userMs = toMs(r1.ru_utime) - toMs(r0.ru_utime)
@@ -772,6 +778,40 @@ enum Checks {
         c12WS.cancelOrHide()
         try await until { !c12WS.busy }
         try report.check(keptWhileBusy && releasedOnQuit, "忙碌时换掉的钥匙串条目在退出时清理")
+
+        let doneRef = try Keychain.save("done-" + UUID().uuidString)
+        defer { Keychain.remove(doneRef) }
+        var doneSettings = Settings()
+        doneSettings.SaveHistory = false
+        doneSettings.Services = [Service(Name: "Done", Endpoint: endpoint, Model: "plain", ProtectedApiKey: doneRef)]
+        let doneWS = Workspace(settings: doneSettings)
+        doneWS.source = "Finished"
+        doneWS.translate()
+        try await until { !doneWS.busy }
+        let finished = doneWS.cards.first?.result.Error == nil
+        doneSettings.Services[0].ProtectedApiKey = ""
+        try doneWS.setSettings(doneSettings)
+        try report.check(finished && (try? Keychain.read(doneRef)) == nil, "成功卡片不再占用已清除的钥匙串条目")
+
+        try report.check(!sseCarriesText(Data(#"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#.utf8))
+                         && sseCarriesText(Data(#"data: {"choices":[{"delta":{"content" : "你"}}]}"#.utf8))
+                         && !sseCarriesText(Data(#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#.utf8)),
+                         "只有带非空文字的事件才结束首字前的即时交付")
+
+        let stream = CardStream()
+        stream.update("第一段\n第二")
+        let partial = stream.paragraphs == ["第一段"] && stream.tail == "第二"
+        stream.update("第一段\n第二段\n")
+        try report.check(partial && stream.paragraphs == ["第一段", "第二段"] && stream.tail.isEmpty,
+                         "生成中卡片按换行切出已完成段落和尾段")
+
+        try report.check(MarkdownContent.blocks("```\n    ```\nx\n```") == [.code("    ```\nx")],
+                         "缩进四格的反引号不闭合代码块")
+
+        var failed = Translation(ServiceName: "A", Text: "", Error: "HTTP 500")
+        failed.elapsed = 1200
+        failed.first = 300
+        try report.check(failed.timing == "1200 ms", "失败卡片只显示完成耗时")
 
         report.finish()
     }

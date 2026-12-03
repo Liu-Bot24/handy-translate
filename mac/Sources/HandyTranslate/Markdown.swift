@@ -133,6 +133,8 @@ struct MarkdownContent: View {
                 let marker = line.first!
                 let width = line.prefix { $0 == marker }.count
                 func closes(_ candidate: String) -> Bool {
+                    // CommonMark: at most three spaces of indent; four make it code.
+                    guard candidate.prefix(while: { $0 == " " }).count <= 3 else { return false }
                     let text = candidate.trimmed
                     return text.count >= width && text.allSatisfy { $0 == marker }
                 }

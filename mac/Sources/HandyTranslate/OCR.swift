@@ -73,8 +73,8 @@ enum OCR {
         case "apple": return try await joinCJK(apple(png, language: settings.Language))
         case "tesseract": return try await joinCJK(tesseract(png, settings: settings))
         default:
-            return try await vision(png, prompt: recognitionPrompt, settings: settings,
-                                    chat: chat, stream: stream, partial: partial).text.trimmed
+            return try await joinCJK(vision(png, prompt: recognitionPrompt, settings: settings,
+                                            chat: chat, stream: stream, partial: partial).text.trimmed)
         }
     }
 
@@ -125,7 +125,8 @@ enum OCR {
         defer { try? FileManager.default.removeItem(at: directory) }
         let input = directory.appendingPathComponent("input.png")
         let output = directory.appendingPathComponent("text")
-        try image.write(to: input)
+        // Tesseract reads fewer formats than ImageIO, so give it a decoded PNG.
+        try Images.png(image).write(to: input)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = [input.path, output.path, "-l", settings.TesseractLanguages]
@@ -134,16 +135,22 @@ enum OCR {
         try Task.checkCancellation()
         try process.run()
         let deadline = ContinuousClock.now + .seconds(60)
+        let pid = process.processIdentifier
         do {
-            while process.isRunning {
-                if ContinuousClock.now >= deadline { throw MessageError("识别超时") }
-                try await Task.sleep(for: .milliseconds(50))
+            // Cancelling, including at quit, stops Tesseract at once rather than when this task next runs.
+            try await withTaskCancellationHandler {
+                while process.isRunning {
+                    if ContinuousClock.now >= deadline { throw MessageError("识别超时") }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            } onCancel: {
+                kill(pid, SIGKILL)
             }
             guard process.terminationStatus == 0 else {
                 throw MessageError("Tesseract 识别失败，请检查语言包")
             }
         } catch {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            if process.isRunning { kill(pid, SIGKILL) }
             process.waitUntilExit()
             throw error
         }

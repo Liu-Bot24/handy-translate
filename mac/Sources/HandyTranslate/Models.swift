@@ -148,7 +148,7 @@ struct Translation: Codable, Sendable {
 
     var timing: String? {
         guard let elapsed else { return nil }
-        if let first { return "首字 \(first) ms · 完成 \(elapsed) ms" }
+        if let first, Error == nil { return "首字 \(first) ms · 完成 \(elapsed) ms" }
         return "\(elapsed) ms"
     }
 }

@@ -93,6 +93,28 @@ private enum HTTPEvent: Sendable {
 
 // URLSession's request timeout follows network progress. An independent timer
 // imposes the overall limit even while bytes keep arriving.
+/// Whether the bytes hold a non-empty `"content": "…"` value. A miss only keeps batching off.
+func sseCarriesText(_ data: Data) -> Bool {
+    let bytes = [UInt8](data)
+    let key = Array("\"content\"".utf8)
+    var start = 0
+    while start + key.count <= bytes.count {
+        guard let found = (start...(bytes.count - key.count)).first(where: { bytes[$0..<($0 + key.count)].elementsEqual(key) }) else {
+            return false
+        }
+        var index = found + key.count
+        func skipSpace() { while index < bytes.count, [32, 9, 13, 10].contains(bytes[index]) { index += 1 } }
+        skipSpace()
+        if index < bytes.count, bytes[index] == 58 {
+            index += 1
+            skipSpace()
+            if index + 1 < bytes.count, bytes[index] == 34, bytes[index + 1] != 34 { return true }
+        }
+        start = found + key.count
+    }
+    return false
+}
+
 private final class HTTPRead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let limit = 32 * 1024 * 1024
     private let continuation: AsyncThrowingStream<HTTPEvent, Error>.Continuation
@@ -180,9 +202,12 @@ private final class HTTPRead: NSObject, URLSessionDataDelegate, @unchecked Senda
         } else {
             pending.append(data)
             var immediate = pending.count >= 32768
-            if !immediate, !sentFirst, let r = pending.range(of: Data("data:".utf8)), pending[r.upperBound...].contains(10) {
-                sentFirst = true
+            // Until text has arrived, pass everything on at once: a first event that only
+            // carries the role must not hold back the first words or their timing.
+            if !immediate, !sentFirst {
                 immediate = true
+                // Only a complete event with text counts; a chunk can end inside the first character.
+                if let end = pending.lastIndex(of: 10) { sentFirst = sseCarriesText(Data(pending[..<end])) }
             }
             if !immediate, let r = pending.range(of: Data("[DONE]".utf8)), pending[r.upperBound...].contains(10) {
                 immediate = true

@@ -6,6 +6,7 @@ struct MainView: View {
     @FocusState private var editorFocused: Bool
     @ViewState private var editingMarkdown = false
     var fixture = false
+    private var keys: ShortcutSettings { app.settings.Shortcuts }
 
     var body: some View {
         let p = Palette(scheme)
@@ -68,9 +69,9 @@ struct MainView: View {
             .padding(.leading, 18).padding(.trailing, 5).padding(.top, 9)
             sourceArea(p)
             HStack(spacing: 4) {
-                tool("list.clipboard", "剪贴板翻译", "翻译剪贴板文本或图片 (⌥C)", narrow: narrow) { app.clipboard() }
-                tool("crop", "截图翻译", "截图翻译 (⌥W)", narrow: narrow) { app.capture(translate: true) }
-                tool("text.viewfinder", "截图 OCR", "截图识别文字 (⌥R)", narrow: narrow) { app.capture(translate: false) }
+                tool("list.clipboard", "剪贴板翻译", "翻译剪贴板文本或图片" + keys.hint(.clipboard), narrow: narrow) { app.clipboard() }
+                tool("crop", "截图翻译", "截图翻译" + keys.hint(.capture), narrow: narrow) { app.capture(translate: true) }
+                tool("text.viewfinder", "截图 OCR", "截图识别文字" + keys.hint(.captureOCR), narrow: narrow) { app.capture(translate: false) }
                 tool("photo", "图片 OCR", "识别图片文件中的文字", narrow: narrow, action: app.openImage)
                 Spacer(minLength: 4)
                 Text("译为").font(.ht(12.5)).foregroundStyle(p.faint)
@@ -150,7 +151,8 @@ struct MainView: View {
     private func empty(_ p: Palette) -> some View {
         VStack(spacing: 13) {
             BrandMark(size: 44).opacity(0.9)
-            Text("选中文字，按 ⌥Q 翻译").font(.ht(15, heading: true))
+            Text(keys.combo(.selection).map { "选中文字，按 \($0.label) 翻译" } ?? "选中文字，在菜单栏选「划词翻译」")
+                .font(.ht(15, heading: true))
             Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 8) {
                 GridRow { shortcut(.capture, p); shortcut(.captureOCR, p) }
                 GridRow { shortcut(.clipboard, p); shortcut(.input, p) }
@@ -162,7 +164,7 @@ struct MainView: View {
 
     private func shortcut(_ key: Shortcut, _ p: Palette) -> some View {
         HStack(spacing: 10) {
-            KeyLabel(label: key.label)
+            KeyLabel(label: keys.combo(key)?.label ?? "未设置")
             Text(key.title).font(.ht(12.5)).foregroundStyle(p.muted)
         }
     }

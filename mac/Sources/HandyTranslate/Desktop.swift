@@ -3,86 +3,11 @@ import ApplicationServices
 import Carbon
 import ScreenCaptureKit
 
-enum Shortcut: UInt32, CaseIterable, Identifiable {
-    case selection = 1, capture, input, captureOCR, clipboard
-
-    var id: UInt32 { rawValue }
-    var title: String {
-        switch self {
-        case .selection: "划词翻译"
-        case .capture: "截图翻译"
-        case .input: "输入翻译"
-        case .captureOCR: "截图 OCR"
-        case .clipboard: "剪贴板翻译"
-        }
-    }
-    var label: String {
-        switch self {
-        case .selection: "⌥Q"
-        case .capture: "⌥W"
-        case .input: "⌥E"
-        case .captureOCR: "⌥R"
-        case .clipboard: "⌥C"
-        }
-    }
-    var key: UInt32 {
-        switch self {
-        case .selection: UInt32(kVK_ANSI_Q)
-        case .capture: UInt32(kVK_ANSI_W)
-        case .input: UInt32(kVK_ANSI_E)
-        case .captureOCR: UInt32(kVK_ANSI_R)
-        case .clipboard: UInt32(kVK_ANSI_C)
-        }
-    }
-}
-
-@MainActor
-final class Hotkeys {
-    private static let signature: OSType = 0x484E4459
-    private var handler: EventHandlerRef?
-    private var keys: [EventHotKeyRef] = []
-    private(set) var conflicts: Set<Shortcut> = []
-    let action: (Shortcut) -> Void
-
-    init(action: @escaping (Shortcut) -> Void) {
-        self.action = action
-        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
-            guard let event, let context else { return OSStatus(eventNotHandledErr) }
-            var key = EventHotKeyID()
-            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
-                                           EventParamType(typeEventHotKeyID), nil,
-                                           MemoryLayout<EventHotKeyID>.size, nil, &key)
-            guard status == noErr, let shortcut = Shortcut(rawValue: key.id) else { return OSStatus(eventNotHandledErr) }
-            let owner = Unmanaged<Hotkeys>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated {
-                if key.signature == Hotkeys.signature { owner.action(shortcut) }
-            }
-            return noErr
-        }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        guard status == noErr else { conflicts = Set(Shortcut.allCases); return }
-        for shortcut in Shortcut.allCases {
-            var reference: EventHotKeyRef?
-            let result = RegisterEventHotKey(shortcut.key, UInt32(optionKey),
-                EventHotKeyID(signature: Self.signature, id: shortcut.rawValue), GetApplicationEventTarget(), 0, &reference)
-            if result == noErr, let reference { keys.append(reference) }
-            else { conflicts.insert(shortcut) }
-        }
-    }
-
-    func stop() {
-        for key in keys { UnregisterEventHotKey(key) }
-        keys.removeAll()
-        if let handler { RemoveEventHandler(handler) }
-        handler = nil
-    }
-}
-
 @MainActor
 enum SelectionReader {
-    static func read() async throws -> String {
+    static func read(copyHint: String) async throws -> String {
         guard AXIsProcessTrusted() else {
-            throw MessageError("请在系统设置中授予随手译辅助功能权限，或复制后按 ⌥C 翻译")
+            throw MessageError("请在系统设置中授予随手译辅助功能权限，或" + copyHint)
         }
         guard let owner = NSWorkspace.shared.frontmostApplication, owner.processIdentifier != getpid() else { return "" }
         let application = AXUIElementCreateApplication(owner.processIdentifier)
@@ -104,7 +29,7 @@ enum SelectionReader {
         for item in board.pasteboardItems ?? [] {
             var values: [(NSPasteboard.PasteboardType, Data)] = []
             for type in item.types {
-                guard let data = item.data(forType: type) else { throw MessageError("无法读取选中文字，请复制后按 ⌥C 翻译") }
+                guard let data = item.data(forType: type) else { throw MessageError("无法读取选中文字，请" + copyHint) }
                 values.append((type, data))
             }
             snapshot.append(values)
@@ -112,7 +37,7 @@ enum SelectionReader {
         guard board.changeCount == before else { return "" }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: false) else {
-            throw MessageError("无法读取选中文字，请复制后按 ⌥C 翻译")
+            throw MessageError("无法读取选中文字，请" + copyHint)
         }
         down.flags = .maskCommand
         up.flags = .maskCommand

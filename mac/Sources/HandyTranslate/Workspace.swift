@@ -70,6 +70,10 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     var showSettings: () -> Void = {}
     var showHistory: () -> Void = {}
     var pinWindow: (Bool) -> Void = { _ in }
+    /// Registers the saved global shortcuts again after they change.
+    var applyShortcuts: () -> Void = {}
+    /// Pauses the global shortcuts while a new one is being recorded.
+    var pauseShortcuts: (Bool) -> Void = { _ in }
     private var operation: Task<Void, Never>?
     private var speech: AVSpeechSynthesizer?
     private var utterance: AVSpeechUtterance?
@@ -100,7 +104,9 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         try value.validate()
         try store?.write(value, to: "settings.json")
         unusedKeys.formUnion(keyReferences(settings).subtracting(keyReferences(value)))
+        let shortcutsChanged = value.Shortcuts != settings.Shortcuts
         settings = value
+        if shortcutsChanged { applyShortcuts() }
         reapKeys()
     }
 
@@ -477,7 +483,7 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         var shouldTranslate = false
         launch({
             do {
-                let text = try await SelectionReader.read()
+                let text = try await SelectionReader.read(copyHint: self.settings.Shortcuts.copyHint)
                 self.showMain()
                 self.source = text
                 shouldTranslate = !text.trimmed.isEmpty

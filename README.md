@@ -26,6 +26,8 @@
 | 翻译输入内容 | Ctrl+Enter |
 | 取消 / 隐藏窗口 | Esc |
 
+前五个是全局快捷键，可在「设置 → 常规 → 快捷键」修改：点击快捷键，按下新的组合键（需包含 Ctrl、Alt 或 Win）；按 Delete 关闭该快捷键，按 Esc 取消。
+
 ## 安装
 
 1. 从 [Releases](https://github.com/Liu-Bot24/handy-translate/releases) 下载 `HandyTranslate-Setup-<版本>.exe` 并运行。安装无需管理员权限，也不需要单独安装 .NET。

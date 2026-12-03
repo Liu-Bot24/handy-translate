@@ -255,9 +255,9 @@ internal static class InteractionChecks
             var markedRows = Find<TextBlock>(combination).Where(t => t.Text == "被占用")
                 .Select(t => ((Grid)t.Parent).Children.Cast<UIElement>().Single(child =>
                     Grid.GetRow(child) == Grid.GetRow(t) && Grid.GetColumn(child) == 2))
-                .Select(kbd => Find<TextBlock>(kbd).Single().Text).ToHashSet();
+                .Select(box => ((ShortcutBox)box).Value).ToHashSet();
             foreach (var key in keys)
-                if (markedRows.Contains(HotkeyManager.Label(key)) != unavailable.Contains(key))
+                if (markedRows.Contains(new ShortcutSettings().Get(key)) != unavailable.Contains(key))
                     throw new Exception($"Wrong shortcut mark for {key}, mask {mask}");
             combination.Close();
         }
@@ -265,6 +265,47 @@ internal static class InteractionChecks
         var marked = new SettingsWindow(new AppSettings(), new[] { Hotkey.Selection });
         Check(Find<TextBlock>(marked).Count(t => t.Text == "被占用") == 1, "settings mark the shortcut held by another program");
         Check(!Find<TextBlock>(new SettingsWindow(new AppSettings())).Any(t => t.Text == "被占用"), "no conflict mark when every shortcut is registered");
+
+        // Recording a shortcut pauses the global ones, takes the pressed combination and saves it into the draft.
+        var pauses = new List<bool>();
+        var recorder = new SettingsWindow(new AppSettings(), null, pauses.Add);
+        var boxes = Find<ShortcutBox>(recorder).ToArray();
+        Check(boxes.Length == 5 && boxes[0].Value == "Alt+Q" && Equals(boxes[0].Content, "Alt+Q"), "settings list the five shortcuts as recorders");
+        var commits = Field<List<Action>>(recorder, "saveFields");
+        var recorderDraft = Field<AppSettings>(recorder, "draft");
+        void Commit() { foreach (var commit in commits) commit(); }
+        boxes[0].Start();
+        Check(pauses.SequenceEqual(new[] { true }) && Equals(boxes[0].Content, "按下组合键…"), "recording pauses the global shortcuts");
+        boxes[0].Press(Key.LeftCtrl, ModifierKeys.Control);
+        Check(pauses.Count == 1, "a modifier alone keeps recording");
+        boxes[0].Press(Key.Q, ModifierKeys.None);
+        Check(pauses.Count == 1 && boxes[0].Value == "Alt+Q", "a combination without Ctrl, Alt or Win is refused");
+        boxes[0].Press(Key.K, ModifierKeys.Control | ModifierKeys.Shift);
+        Check(pauses.SequenceEqual(new[] { true, false }) && boxes[0].Value == "Ctrl+Shift+K" && Equals(boxes[0].Content, "Ctrl+Shift+K"), "the pressed combination is taken and the shortcuts resume");
+        boxes[1].Start(); boxes[1].Press(Key.Escape, ModifierKeys.None);
+        Check(boxes[1].Value == "Alt+W" && pauses.Count == 4, "Esc keeps the old shortcut");
+        boxes[2].Start(); boxes[2].Press(Key.Delete, ModifierKeys.None);
+        Check(boxes[2].Value == "" && Equals(boxes[2].Content, "未设置"), "Delete turns a shortcut off");
+        Commit();
+        Check(recorderDraft.Shortcuts.Selection == "Ctrl+Shift+K" && recorderDraft.Shortcuts.Input == "" && recorderDraft.Shortcuts.Capture == "Alt+W", "recorded shortcuts are saved");
+        boxes[3].Start(); boxes[3].Press(Key.W, ModifierKeys.Alt);
+        string? duplicate = null;
+        try { Commit(); } catch (InvalidDataException ex) { duplicate = ex.Message; }
+        Check(duplicate == HotkeyManager.Title(Hotkey.Capture) + "和" + HotkeyManager.Title(Hotkey.CaptureOcr) + "的快捷键相同", "two shortcuts with the same combination are refused on save");
+        recorder.Close();
+
+        // Custom shortcuts are registered with Windows; a turned-off one is not, and disposing releases them.
+        var rare = new ShortcutSettings { Selection = "Ctrl+Alt+Shift+Win+F7", Capture = "Ctrl+Alt+Shift+Win+F8", Input = "", CaptureOcr = "Ctrl+Alt+Shift+Win+F9", Clipboard = "Ctrl+Alt+Shift+Win+F10" };
+        Window first = new(), second = new(), third = new();
+        var holder = new HotkeyManager(first, rare, _ => { });
+        var rival = new HotkeyManager(second, rare, _ => { });
+        var released = new HotkeyManager(third, new ShortcutSettings { Selection = "", Capture = "", Input = "Ctrl+Alt+Shift+Win+F7", CaptureOcr = "", Clipboard = "" }, _ => { });
+        Check(holder.Failed.Count == 0 && rival.Failed.SequenceEqual(new[] { Hotkey.Selection, Hotkey.Capture, Hotkey.CaptureOcr, Hotkey.Clipboard })
+            && released.Failed.SequenceEqual(new[] { Hotkey.Input }), "custom shortcuts are registered with Windows and a turned-off one is skipped");
+        released.Dispose(); holder.Dispose();
+        var after = new HotkeyManager(third, new ShortcutSettings { Selection = "", Capture = "", Input = "Ctrl+Alt+Shift+Win+F7", CaptureOcr = "", Clipboard = "" }, _ => { });
+        Check(after.Failed.Count == 0, "replaced shortcuts are released");
+        after.Dispose(); rival.Dispose(); first.Close(); second.Close(); third.Close();
     }
 
     // History opens during a running task; reusing a source waits for it, and a translation that finishes shows up.

@@ -88,6 +88,8 @@ public static class SettingsStore
         if (o.Provider is null || o.Language is null || o.LocalPythonPath is null || o.TesseractPath is null || o.TesseractLanguages is null || o.Endpoint is null || o.Model is null || o.ProtectedApiKey is null)
             throw new InvalidDataException("配置文件无效");
         if (!OcrProviders.Contains(o.Provider)) throw new InvalidDataException("配置文件中的 OCR 引擎无效");
+        if (s.Shortcuts is null) throw new InvalidDataException("配置文件无效");
+        s.Shortcuts.Validate();
     }
 
     internal static void AtomicWrite(string path, string content)

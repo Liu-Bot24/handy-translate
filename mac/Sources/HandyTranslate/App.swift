@@ -14,7 +14,8 @@ struct HandyTranslate {
                     switch arguments.first {
                     case "--self-test": try await Checks.selfTest()
                     case "--interaction-test": try await Checks.interactionTest()
-                    case "--render-ui" where arguments.count == 2:
+                    // Extra arguments are allowed for AppKit defaults, e.g. -AppleShowScrollBars Always.
+                    case "--render-ui" where arguments.count >= 2:
                         try await UIRenders.render(URL(fileURLWithPath: arguments[1], isDirectory: true))
                     case "--smoke": try await Checks.smoke()
                     case "--bench-stream": try await Checks.benchStream(arguments.dropFirst().first)
@@ -84,20 +85,18 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
         model.showHistory = { [weak self] in self?.showHistory() }
         model.showSettings = { [weak self] in self?.showSettings() }
         model.pinWindow = { [weak self] pinned in self?.mainWindow?.level = pinned ? .floating : .normal }
+        model.applyShortcuts = { [weak self] in self?.registerShortcuts(report: true) }
+        model.pauseShortcuts = { [weak self] paused in
+            guard let self else { return }
+            if paused { self.hotkeys?.stop(); self.hotkeys = nil } else { self.registerShortcuts(report: false) }
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem?.button?.image = NSImage(systemSymbolName: "translate", accessibilityDescription: "随手译")
         statusItem?.button?.image?.isTemplate = true
         statusItem?.button?.toolTip = "随手译"
         statusItem?.menu = makeStatusMenu()
 
-        if integrate {
-            hotkeys = Hotkeys { [weak self] key in self?.handle(key) }
-            model.conflicts = hotkeys?.conflicts ?? []
-            if !model.conflicts.isEmpty, model.status.isEmpty {
-                let keys = Shortcut.allCases.filter { model.conflicts.contains($0) }
-                model.status = "快捷键被占用：" + keys.map(\.label).joined(separator: "、")
-            }
-        }
+        registerShortcuts(report: model.status.isEmpty)
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if event.keyCode == 53 {
@@ -193,6 +192,19 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    /// Registers the shortcuts in the current settings, replacing any registered before.
+    private func registerShortcuts(report: Bool) {
+        statusItem?.menu = makeStatusMenu()
+        guard integrate else { return }
+        hotkeys?.stop()
+        hotkeys = Hotkeys(model.settings.Shortcuts) { [weak self] key in self?.handle(key) }
+        model.conflicts = hotkeys?.conflicts ?? []
+        if report, !model.conflicts.isEmpty {
+            let keys = Shortcut.allCases.filter { model.conflicts.contains($0) }
+            model.status = "快捷键被占用：" + keys.map { model.settings.Shortcuts.label($0) }.joined(separator: "、")
+        }
+    }
+
     private func handle(_ key: Shortcut) {
         guard !model.busy else { model.status = "请等待当前任务完成"; return }
         switch key {
@@ -212,7 +224,8 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         for key in Shortcut.allCases {
             let item = NSMenuItem(title: key.title, action: #selector(menuShortcut(_:)), keyEquivalent: "")
-            item.attributedTitle = NSAttributedString(string: key.title + "    " + key.label)
+            let label = model.settings.Shortcuts.label(key)
+            item.attributedTitle = NSAttributedString(string: label.isEmpty ? key.title : key.title + "    " + label)
             item.tag = Int(key.rawValue)
             item.target = self
             menu.addItem(item)

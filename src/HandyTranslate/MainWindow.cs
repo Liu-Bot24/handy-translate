@@ -22,7 +22,8 @@ public sealed class MainWindow : ShellWindow
     readonly TextBox input = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 112, MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Tag = "输入要翻译的文本" };
     readonly ComboBox target = new() { MinWidth = 118, VerticalAlignment = VerticalAlignment.Center };
     readonly StackPanel cards = new();
-    readonly FrameworkElement emptyState;
+    readonly Border emptyState = new();
+    readonly Button clipboardTool, captureTool, ocrTool;
     readonly TextBlock status = Theme.Text("", 12, "TextFaint");
     readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(14, 0, 14, 0) };
     readonly List<TextBlock> toolLabels = new();
@@ -116,9 +117,9 @@ public sealed class MainWindow : ShellWindow
         send.Children.Add(cancel);
         var tools = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         footer.Children.Add(tools);
-        tools.Children.Add(Tool(Theme.IconPaste, "剪贴板翻译", $"翻译剪贴板文本或图片 ({HotkeyManager.Label(Hotkey.Clipboard)})", async (_, _) => await TranslateClipboardAsync()));
-        tools.Children.Add(Tool(Theme.IconCrop, "截图翻译", $"截图翻译 ({HotkeyManager.Label(Hotkey.Capture)})", async (_, _) => await CaptureAsync(true)));
-        tools.Children.Add(Tool(Theme.IconScan, "截图 OCR", $"截图识别文字 ({HotkeyManager.Label(Hotkey.CaptureOcr)})", async (_, _) => await CaptureAsync(false)));
+        tools.Children.Add(clipboardTool = Tool(Theme.IconPaste, "剪贴板翻译", "", async (_, _) => await TranslateClipboardAsync()));
+        tools.Children.Add(captureTool = Tool(Theme.IconCrop, "截图翻译", "", async (_, _) => await CaptureAsync(true)));
+        tools.Children.Add(ocrTool = Tool(Theme.IconScan, "截图 OCR", "", async (_, _) => await CaptureAsync(false)));
         tools.Children.Add(Tool(Theme.IconImage, "图片 OCR", "识别图片文件中的文字", async (_, _) => await OpenImageAsync()));
         composerGrid.Children.Add(progress); Grid.SetRow(progress, 2);
         var composer = Theme.Card(composerGrid, new Thickness(0), 14);
@@ -130,7 +131,8 @@ public sealed class MainWindow : ShellWindow
         var results = new Grid { Margin = new Thickness(0, 6, 0, 0) };
         var scroll = new ScrollViewer { Content = cards, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 2, 0) };
         results.Children.Add(scroll);
-        emptyState = BuildEmptyState(); results.Children.Add(emptyState);
+        results.Children.Add(emptyState);
+        ShowShortcutLabels();
         root.Children.Add(results);
 
         // Narrow windows keep icon-only tools (labels stay available as tooltips).
@@ -180,7 +182,8 @@ public sealed class MainWindow : ShellWindow
     {
         var panel = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 24) };
         var mark = Theme.Mark(44); mark.Opacity = 0.9; mark.HorizontalAlignment = HorizontalAlignment.Center; panel.Children.Add(mark);
-        panel.Children.Add(Theme.Text($"选中文字，按 {HotkeyManager.Label(Hotkey.Selection)} 翻译", 15, "Text", FontWeights.SemiBold).With(t => { t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new Thickness(0, 14, 0, 4); }));
+        var selection = settings.Shortcuts.Label(Hotkey.Selection);
+        panel.Children.Add(Theme.Text(selection.Length > 0 ? $"选中文字，按 {selection} 翻译" : "选中文字后，在设置中为划词翻译设一个快捷键", 15, "Text", FontWeights.SemiBold).With(t => { t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new Thickness(0, 14, 0, 4); }));
         var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
@@ -189,7 +192,8 @@ public sealed class MainWindow : ShellWindow
         for (int i = 0; i < shortcuts.Length; i++) {
             if (i % 2 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
-            row.Children.Add(Theme.Kbd(HotkeyManager.Label(shortcuts[i].Item1)).With(k => k.MinWidth = 52));
+            var label = settings.Shortcuts.Label(shortcuts[i].Item1);
+            row.Children.Add(Theme.Kbd(label.Length > 0 ? label : "未设置").With(k => k.MinWidth = 52));
             row.Children.Add(Theme.Text(shortcuts[i].Item2, 12.5, "TextMuted").With(t => { t.Margin = new Thickness(10, 0, 0, 0); t.VerticalAlignment = VerticalAlignment.Center; }));
             Grid.SetRow(row, i / 2); Grid.SetColumn(row, i % 2 * 2); grid.Children.Add(row);
         }
@@ -198,27 +202,47 @@ public sealed class MainWindow : ShellWindow
     }
     void InitializeDesktop()
     {
-        try {
-            hotkeys = new HotkeyManager(this, key => Dispatcher.InvokeAsync(async () => await HandleHotkey(key)));
-            if (hotkeys.Failed.Count > 0) SetStatus("快捷键已被其他程序占用：" + string.Join("、", hotkeys.Failed.Select(HotkeyManager.Label)));
-        }
-        catch (Exception ex) { SetStatus("快捷键注册失败：" + ex.Message); }
+        RegisterHotkeys(report: true);
         using (var iconStream = Theme.IconStream())
             tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize), Text = AppInfo.Name, Visible = true };
+        tray.ContextMenuStrip = BuildTrayMenu(); tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowApp);
+        _ = WarmUpOcrAsync();
+    }
+    /// <summary>Registers the shortcuts in the current settings, replacing any registered before.</summary>
+    void RegisterHotkeys(bool report)
+    {
+        hotkeys?.Dispose(); hotkeys = null;
+        try {
+            hotkeys = new HotkeyManager(this, settings.Shortcuts, key => Dispatcher.InvokeAsync(async () => await HandleHotkey(key)));
+            if (report && hotkeys.Failed.Count > 0) SetStatus("快捷键已被其他程序占用：" + string.Join("、", hotkeys.Failed.Select(settings.Shortcuts.Label)));
+        }
+        catch (Exception ex) { SetStatus("快捷键注册失败：" + ex.Message); }
+    }
+    Forms.ContextMenuStrip BuildTrayMenu()
+    {
         var menu = new Forms.ContextMenuStrip();
         TrayMenuStyle.Apply(menu);
-        menu.Items.Add(TrayMenuStyle.Item("输入翻译", HotkeyManager.Label(Hotkey.Input), () => Dispatcher.Invoke(ShowApp)));
-        menu.Items.Add(TrayMenuStyle.Item("截图翻译", HotkeyManager.Label(Hotkey.Capture), () => Dispatcher.InvokeAsync(async () => await CaptureAsync(true))));
-        menu.Items.Add(TrayMenuStyle.Item("截图 OCR", HotkeyManager.Label(Hotkey.CaptureOcr), () => Dispatcher.InvokeAsync(async () => await CaptureAsync(false))));
+        string? Label(Hotkey key) => settings.Shortcuts.Label(key) is { Length: > 0 } label ? label : null;
+        menu.Items.Add(TrayMenuStyle.Item("输入翻译", Label(Hotkey.Input), () => Dispatcher.Invoke(ShowApp)));
+        menu.Items.Add(TrayMenuStyle.Item("截图翻译", Label(Hotkey.Capture), () => Dispatcher.InvokeAsync(async () => await CaptureAsync(true))));
+        menu.Items.Add(TrayMenuStyle.Item("截图 OCR", Label(Hotkey.CaptureOcr), () => Dispatcher.InvokeAsync(async () => await CaptureAsync(false))));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(TrayMenuStyle.Item("设置", null, () => Dispatcher.Invoke(ShowSettings)));
         menu.Items.Add(TrayMenuStyle.Item("退出", null, () => Dispatcher.Invoke(() => { quitting = true; Close(); Application.Current.Shutdown(); })));
-        tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowApp);
         menu.VisibleChanged += (_, _) => {
             trayMenuVisible = menu.Visible;
             ScheduleIdleCleanup();
         };
-        _ = WarmUpOcrAsync();
+        return menu;
+    }
+    /// <summary>Shows the configured shortcuts in tooltips, the empty results area and the tray menu.</summary>
+    void ShowShortcutLabels()
+    {
+        clipboardTool.ToolTip = "翻译剪贴板文本或图片" + settings.Shortcuts.Hint(Hotkey.Clipboard);
+        captureTool.ToolTip = "截图翻译" + settings.Shortcuts.Hint(Hotkey.Capture);
+        ocrTool.ToolTip = "截图识别文字" + settings.Shortcuts.Hint(Hotkey.CaptureOcr);
+        emptyState.Child = BuildEmptyState();
+        if (tray is { ContextMenuStrip: var old }) { tray.ContextMenuStrip = BuildTrayMenu(); old?.Dispose(); }
     }
     async Task WarmUpOcrAsync()
     {
@@ -253,7 +277,7 @@ public sealed class MainWindow : ShellWindow
             switch (key) {
                 case Hotkey.Selection:
                     string selected; SetBusy(true);
-                    try { selected = await NativeDesktop.ReadSelectionAsync(); } finally { SetBusy(false); }
+                    try { selected = await NativeDesktop.ReadSelectionAsync(settings.Shortcuts.CopyHint); } finally { SetBusy(false); }
                     ShowApp(); SetSource(selected);
                     if (string.IsNullOrWhiteSpace(selected)) SetStatus("未获取到选中的文字"); else await TranslateAsync(); break;
                 case Hotkey.Capture: await CaptureAsync(true); break;
@@ -790,10 +814,17 @@ public sealed class MainWindow : ShellWindow
         ShowApp();
         NoteActivity();
         if (OwnedWindows.OfType<SettingsWindow>().FirstOrDefault() is { } open) { open.Activate(); return; }
-        var window = new SettingsWindow(settings, hotkeys?.Failed) { Owner = this };
+        // Shortcuts pause while one is recorded, or pressing it would run it instead.
+        var window = new SettingsWindow(settings, hotkeys?.Failed,
+            paused => { if (paused) { hotkeys?.Dispose(); hotkeys = null; } else if (tray != null) RegisterHotkeys(report: false); }) { Owner = this };
         try {
             if (window.ShowDialog() == true && window.Result != null) {
+                bool shortcutsChanged = System.Text.Json.JsonSerializer.Serialize(window.Result.Shortcuts) != System.Text.Json.JsonSerializer.Serialize(settings.Shortcuts);
                 settings = window.Result;
+                if (shortcutsChanged) {
+                    if (tray != null) RegisterHotkeys(report: true);
+                    ShowShortcutLabels();
+                }
                 if (!busy) SetStatus("设置已保存"); // A running task's status stays until it reports its own outcome.
                 _ = WarmUpOcrAsync();
             }

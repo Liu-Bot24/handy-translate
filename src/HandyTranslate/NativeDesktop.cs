@@ -12,13 +12,59 @@ namespace HandyTranslate;
 
 public enum Hotkey { Selection = 1, Capture, Input, CaptureOcr, Clipboard }
 
-/// <summary>Registers the global Alt+letter shortcuts on a window.</summary>
+/// <summary>A global shortcut as saved in settings, such as "Alt+Q" or "Ctrl+Shift+F2".</summary>
+public sealed record KeyChord(uint Modifiers, string Key)
+{
+    // RegisterHotKey modifier flags.
+    public const uint Alt = 0x1, Ctrl = 0x2, Shift = 0x4, Win = 0x8;
+    static readonly (string Name, uint Mask)[] Names = { ("Ctrl", Ctrl), ("Alt", Alt), ("Shift", Shift), ("Win", Win) };
+
+    static bool ValidKey(string key) =>
+        key.Length == 1 && (key[0] is >= 'A' and <= 'Z' or >= '0' and <= '9') ||
+        key.Length is 2 or 3 && key[0] == 'F' && int.TryParse(key.AsSpan(1), out var n) && n is >= 1 and <= 12 && key[1] != '0';
+
+    public static KeyChord? Parse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var parts = text.Split('+').Select(p => p.Trim()).ToArray();
+        uint mask = 0;
+        foreach (var part in parts[..^1]) {
+            var match = Names.FirstOrDefault(n => n.Name.Equals(part, StringComparison.OrdinalIgnoreCase));
+            if (match.Mask == 0 || (mask & match.Mask) != 0) return null;
+            mask |= match.Mask;
+        }
+        var key = parts[^1].ToUpperInvariant();
+        return ValidKey(key) ? new KeyChord(mask, key) : null;
+    }
+
+    /// <summary>The key pressed in the shortcut recorder.</summary>
+    public static KeyChord? FromKey(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers)
+    {
+        string name = key switch {
+            >= System.Windows.Input.Key.A and <= System.Windows.Input.Key.Z => ((char)('A' + (key - System.Windows.Input.Key.A))).ToString(),
+            >= System.Windows.Input.Key.D0 and <= System.Windows.Input.Key.D9 => ((char)('0' + (key - System.Windows.Input.Key.D0))).ToString(),
+            >= System.Windows.Input.Key.F1 and <= System.Windows.Input.Key.F12 => "F" + (key - System.Windows.Input.Key.F1 + 1),
+            _ => ""
+        };
+        if (name.Length == 0) return null;
+        uint mask = 0;
+        if (modifiers.HasFlag(System.Windows.Input.ModifierKeys.Control)) mask |= Ctrl;
+        if (modifiers.HasFlag(System.Windows.Input.ModifierKeys.Alt)) mask |= Alt;
+        if (modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift)) mask |= Shift;
+        if (modifiers.HasFlag(System.Windows.Input.ModifierKeys.Windows)) mask |= Win;
+        return new KeyChord(mask, name);
+    }
+
+    /// <summary>Shift alone would take the key from ordinary typing everywhere.</summary>
+    public bool HasCommandModifier => (Modifiers & ~Shift) != 0;
+    public uint VirtualKey => Key.Length == 1 ? Key[0] : (uint)(0x70 + int.Parse(Key.AsSpan(1)) - 1);
+    public override string ToString() => string.Join("+", Names.Where(n => (Modifiers & n.Mask) != 0).Select(n => n.Name).Append(Key));
+}
+
+/// <summary>Registers the global shortcuts from settings on a window.</summary>
 public sealed class HotkeyManager : IDisposable
 {
-    static readonly Dictionary<Hotkey, char> Letters = new() {
-        [Hotkey.Selection] = 'Q', [Hotkey.Capture] = 'W', [Hotkey.Input] = 'E', [Hotkey.CaptureOcr] = 'R', [Hotkey.Clipboard] = 'C'
-    };
-    const uint ModAlt = 0x1, ModNoRepeat = 0x4000;
+    const uint ModNoRepeat = 0x4000;
     const int WmHotkey = 0x312;
     private readonly IntPtr handle;
     private readonly HwndSource source;
@@ -26,22 +72,22 @@ public sealed class HotkeyManager : IDisposable
     private readonly List<Hotkey> registered = new();
     private bool disposed;
     public IReadOnlyList<Hotkey> Failed { get; }
-    public static string Label(Hotkey key) => "Alt+" + Letters[key];
     public static string Title(Hotkey key) => key switch {
         Hotkey.Selection => "划词翻译", Hotkey.Capture => "截图翻译", Hotkey.Input => "输入翻译", Hotkey.CaptureOcr => "截图 OCR", _ => "剪贴板翻译"
     };
     public static IEnumerable<Hotkey> All => Enum.GetValues<Hotkey>();
 
-    public HotkeyManager(Window owner, Action<Hotkey> callback)
+    public HotkeyManager(Window owner, ShortcutSettings shortcuts, Action<Hotkey> callback)
     {
         this.callback = callback;
         handle = new WindowInteropHelper(owner).EnsureHandle();
         source = HwndSource.FromHwnd(handle) ?? throw new InvalidOperationException("快捷键初始化失败");
         source.AddHook(Hook);
         var failed = new List<Hotkey>();
-        foreach (var (key, letter) in Letters)
+        foreach (var key in All)
         {
-            if (RegisterHotKey(handle, (int)key, ModAlt | ModNoRepeat, letter)) registered.Add(key);
+            if (shortcuts.Chord(key) is not { } chord) continue;
+            if (RegisterHotKey(handle, (int)key, chord.Modifiers | ModNoRepeat, chord.VirtualKey)) registered.Add(key);
             else failed.Add(key);
         }
         Failed = failed.AsReadOnly();
@@ -67,7 +113,7 @@ public static class NativeDesktop
     private static readonly SemaphoreSlim SelectionGate = new(1, 1);
 
     // Must be called on the WPF dispatcher before activating the translation window.
-    public static async Task<string> ReadSelectionAsync()
+    public static async Task<string> ReadSelectionAsync(string copyHint)
     {
         await SelectionGate.WaitAsync();
         try
@@ -91,10 +137,10 @@ public static class NativeDesktop
             catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or COMException)
             { /* Some applications do not expose UI Automation TextPattern; Copy is the fallback. */ }
 
-            // Wait for the initiating Alt hotkey to be released before synthesizing Ctrl+C.
+            // Wait for the initiating shortcut's modifiers to be released before synthesizing Ctrl+C.
             for (int i = 0; i < 50 && ModifiersDown(); i++) await Task.Delay(20);
             if (ModifiersDown() || GetForegroundWindow() != foreground) return "";
-            var previous = SnapshotClipboard();
+            var previous = SnapshotClipboard(copyHint);
             Clipboard.Clear();
             uint ourSequence = GetClipboardSequenceNumber();
             bool selectionCopied = false;
@@ -103,7 +149,7 @@ public static class NativeDesktop
                 if (GetForegroundWindow() != foreground) return "";
                 var input = new[] { Key(0x11), Key(0x43), Key(0x43, true), Key(0x11, true) };
                 if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length)
-                    throw new InvalidOperationException("无法读取选中文字，请复制后按 Alt+C 翻译");
+                    throw new InvalidOperationException("无法读取选中文字，请" + copyHint);
                 for (int i = 0; i < 40; i++)
                 {
                     await Task.Delay(20);
@@ -169,7 +215,7 @@ public static class NativeDesktop
         observedSequence == currentSequence &&
         (!selectionCopied || IsSelectionClipboardOwner(foregroundPid, clipboardOwnerPid));
 
-    private static DataObject? SnapshotClipboard()
+    private static DataObject? SnapshotClipboard(string copyHint)
     {
         var original = Clipboard.GetDataObject();
         if (original is null) return null;
@@ -177,7 +223,7 @@ public static class NativeDesktop
         foreach (var format in original.GetFormats(false))
         {
             var data = original.GetData(format, false);
-            if (data is null) throw new InvalidOperationException("无法读取选中文字，请复制后按 Alt+C 翻译");
+            if (data is null) throw new InvalidOperationException("无法读取选中文字，请" + copyHint);
             // Materialize streams before the original clipboard owner loses ownership.
             if (data is System.IO.Stream stream)
             {

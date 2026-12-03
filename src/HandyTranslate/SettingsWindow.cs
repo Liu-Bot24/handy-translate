@@ -19,13 +19,16 @@ public sealed class SettingsWindow : ShellWindow
     readonly TextBlock error = Theme.Text("", 12.5, "Danger").With(t => t.VerticalAlignment = VerticalAlignment.Center);
     readonly Button save;
     readonly IReadOnlyCollection<Hotkey> unavailableKeys;
+    readonly Action<bool> pauseShortcuts;
     CancellationTokenSource? download;
     readonly CancellationTokenSource lifetime = new(); // Stops model list requests when the window closes.
     public AppSettings? Result { get; private set; }
     /// <param name="unavailableKeys">Global shortcuts that could not be registered because another program holds them.</param>
-    public SettingsWindow(AppSettings current, IReadOnlyCollection<Hotkey>? unavailableKeys = null) : base("设置", dialog: true)
+    /// <param name="pauseShortcuts">Pauses the global shortcuts while a new one is recorded.</param>
+    public SettingsWindow(AppSettings current, IReadOnlyCollection<Hotkey>? unavailableKeys = null, Action<bool>? pauseShortcuts = null) : base("设置", dialog: true)
     {
         this.unavailableKeys = unavailableKeys ?? Array.Empty<Hotkey>();
+        this.pauseShortcuts = pauseShortcuts ?? (_ => { });
         draft = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(current)) ?? new();
         Title = "设置 · " + AppInfo.Name; Width = 860; Height = 720; MinWidth = 660; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -327,11 +330,15 @@ public sealed class SettingsWindow : ShellWindow
         var primary = LanguagePicker(left, "主要语言", draft.PrimaryLanguage);
         var secondary = LanguagePicker(right, "次要语言", draft.SecondaryLanguage);
 
-        var keys = Section(page, "快捷键", unavailableKeys.Count > 0 ? "标为“被占用”的快捷键已被其他程序使用，关闭占用它的程序后重启" + AppInfo.Name + "即可恢复。" : null);
+        var keys = Section(page, "快捷键", "点击快捷键后按下新的组合键，需包含 Ctrl、Alt 或 Win；按 Delete 关闭该快捷键，按 Esc 取消。"
+            + (unavailableKeys.Count > 0 ? "标为“被占用”的快捷键已被其他程序使用，请换一个组合键，或关闭占用它的程序后重启" + AppInfo.Name + "。" : ""));
         var list = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         list.ColumnDefinitions.Add(new ColumnDefinition()); list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var shortcuts = HotkeyManager.All.Select(k => (HotkeyManager.Title(k), HotkeyManager.Label(k), unavailableKeys.Contains(k)))
-            .Append(("翻译输入内容", "Ctrl+Enter", false)).Append(("取消 / 隐藏窗口", "Esc", false)).ToArray();
+        var shortcutError = Theme.Text("", 12, "Danger").With(t => { t.Margin = new Thickness(0, 8, 0, 0); t.Visibility = Visibility.Collapsed; });
+        void ShowShortcutError(string text) { shortcutError.Text = text; shortcutError.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed; }
+        var boxes = HotkeyManager.All.ToDictionary(k => k, k => new ShortcutBox(draft.Shortcuts.Get(k), pauseShortcuts, ShowShortcutError) { Name = "Shortcut" + k });
+        var shortcuts = HotkeyManager.All.Select(k => (HotkeyManager.Title(k), (FrameworkElement)boxes[k], unavailableKeys.Contains(k)))
+            .Append(("翻译输入内容", Theme.Kbd("Ctrl+Enter"), false)).Append(("取消 / 隐藏窗口", Theme.Kbd("Esc"), false)).ToArray();
         for (int i = 0; i < shortcuts.Length; i++) {
             list.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var row = new Border { BorderThickness = new Thickness(0, i == 0 ? 0 : 1, 0, 0), Padding = new Thickness(0, 9, 0, 9) }.Ref(Border.BorderBrushProperty, "Stroke");
@@ -342,9 +349,14 @@ public sealed class SettingsWindow : ShellWindow
                 var taken = Theme.Text("被占用", 12, "Danger").With(t => { t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(0, 0, 10, 0); });
                 Grid.SetRow(taken, i); Grid.SetColumn(taken, 1); list.Children.Add(taken);
             }
-            var kbd = Theme.Kbd(shortcuts[i].Item2); Grid.SetRow(kbd, i); Grid.SetColumn(kbd, 2); list.Children.Add(kbd);
+            var kbd = shortcuts[i].Item2; Grid.SetRow(kbd, i); Grid.SetColumn(kbd, 2); list.Children.Add(kbd);
         }
         keys.Children.Add(list);
+        keys.Children.Add(shortcutError);
+        saveFields.Add(() => {
+            foreach (var (key, box) in boxes) draft.Shortcuts.Set(key, box.Value);
+            draft.Shortcuts.Validate();
+        });
         saveFields.Add(() => { draft.SaveHistory = history.IsChecked == true; draft.PrimaryLanguage = primary(); draft.SecondaryLanguage = secondary(); if (draft.PrimaryLanguage.Length == 0 || draft.SecondaryLanguage.Length == 0) throw new InvalidOperationException("请填写自定义语言名称"); if (draft.PrimaryLanguage == draft.SecondaryLanguage) throw new InvalidOperationException("主要语言和次要语言不能相同"); });
         return page;
     }
@@ -358,5 +370,69 @@ public sealed class SettingsWindow : ShellWindow
         if (download != null) return;
         try { foreach (var commit in saveFields) commit(); if (draft.Services.Count(s => s.Enabled) > TranslationEngine.MaxServices) throw new InvalidOperationException($"最多同时启用 {TranslationEngine.MaxServices} 个翻译服务"); SettingsStore.Save(draft); Result = draft; DialogResult = true; }
         catch (Exception ex) { error.Text = "无法保存：" + ex.Message; }
+    }
+}
+
+/// <summary>Click, then press the new key combination. Delete turns the shortcut off, Esc keeps the old one.</summary>
+sealed class ShortcutBox : Button
+{
+    readonly Action<bool> pause;
+    readonly Action<string> failure;
+    bool recording;
+    public string Value { get; private set; }
+
+    public ShortcutBox(string value, Action<bool> pause, Action<string> failure)
+    {
+        Value = value; this.pause = pause; this.failure = failure;
+        MinWidth = 120; Height = 28; Margin = new Thickness(0, 4, 0, 4); Padding = new Thickness(10, 0, 10, 0); VerticalAlignment = VerticalAlignment.Center;
+        ToolTip = "点击后按下新的组合键；Delete 关闭此快捷键，Esc 取消";
+        this.Styled("Secondary");
+        Click += (_, _) => { if (recording) Stop(); else Start(); };
+        PreviewKeyDown += OnKey;
+        LostKeyboardFocus += (_, _) => Stop();
+        Refresh();
+    }
+
+    void Refresh() => Content = recording ? "按下组合键…" : KeyChord.Parse(Value)?.ToString() ?? "未设置";
+
+    internal void Start()
+    {
+        failure("");
+        pause(true);
+        recording = true;
+        Refresh();
+        Focus();
+    }
+
+    void Stop()
+    {
+        if (!recording) return;
+        recording = false;
+        pause(false);
+        Refresh();
+    }
+
+    void OnKey(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (!recording) return;
+        e.Handled = true;
+        Press(e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key, System.Windows.Input.Keyboard.Modifiers);
+    }
+
+    internal void Press(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers)
+    {
+        if (!recording) return;
+        switch (key) {
+            case System.Windows.Input.Key.LeftCtrl or System.Windows.Input.Key.RightCtrl or System.Windows.Input.Key.LeftAlt or System.Windows.Input.Key.RightAlt
+                or System.Windows.Input.Key.LeftShift or System.Windows.Input.Key.RightShift or System.Windows.Input.Key.LWin or System.Windows.Input.Key.RWin:
+                return;
+            case System.Windows.Input.Key.Escape: Stop(); return;
+            case System.Windows.Input.Key.Back or System.Windows.Input.Key.Delete: Value = ""; Stop(); return;
+        }
+        var chord = KeyChord.FromKey(key, modifiers);
+        if (chord is null) { failure("快捷键只能使用字母、数字或 F1–F12"); return; }
+        if (!chord.HasCommandModifier) { failure("快捷键需要包含 Ctrl、Alt 或 Win"); return; }
+        Value = chord.ToString();
+        Stop();
     }
 }

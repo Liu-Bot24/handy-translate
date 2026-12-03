@@ -27,6 +27,29 @@ internal static class SelfChecks
             Check(rejected, "invalid configuration rejected without overwrite");
         }
 
+        var keyDefaults = new ShortcutSettings();
+        Check(HotkeyManager.All.Select(keyDefaults.Get).SequenceEqual(new[] { "Alt+Q", "Alt+W", "Alt+E", "Alt+R", "Alt+C" }), "default shortcuts are Alt plus a letter");
+        Check(KeyChord.Parse("ctrl+shift+f2") is { Modifiers: KeyChord.Ctrl | KeyChord.Shift, Key: "F2" } parsedChord && parsedChord.ToString() == "Ctrl+Shift+F2" && parsedChord.VirtualKey == 0x71
+            && KeyChord.Parse("Win+Alt+7")?.ToString() == "Alt+Win+7" && KeyChord.Parse("Alt+Q")!.VirtualKey == 'Q'
+            && KeyChord.Parse("Alt+Alt+Q") is null && KeyChord.Parse("Alt+") is null && KeyChord.Parse("Alt+F13") is null && KeyChord.Parse("Hyper+Q") is null && KeyChord.Parse("") is null,
+            "shortcut text is parsed and written back in a fixed order");
+        Check(KeyChord.Parse("Shift+Q") is { HasCommandModifier: false } && KeyChord.Parse("Win+Q")!.HasCommandModifier, "Shift alone is not a shortcut modifier");
+        var oldSettings = JsonSerializer.Deserialize<AppSettings>("{\"SaveHistory\":true}")!;
+        SettingsStore.Validate(oldSettings);
+        Check(oldSettings.Shortcuts.Selection == "Alt+Q" && oldSettings.Shortcuts.Clipboard == "Alt+C", "settings without shortcuts use the defaults");
+        var customKeys = new AppSettings(); customKeys.Shortcuts.Set(Hotkey.Selection, "Ctrl+Shift+K"); customKeys.Shortcuts.Set(Hotkey.Input, "");
+        var rereadKeys = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(customKeys))!;
+        SettingsStore.Validate(rereadKeys);
+        Check(rereadKeys.Shortcuts.Selection == "Ctrl+Shift+K" && rereadKeys.Shortcuts.Input == "" && rereadKeys.Shortcuts.Label(Hotkey.Input) == "" && rereadKeys.Shortcuts.Hint(Hotkey.Selection) == " (Ctrl+Shift+K)",
+            "custom and turned-off shortcuts are saved and read back");
+        Check(customKeys.Shortcuts.CopyHint == "复制后按 Alt+C 翻译" && new ShortcutSettings { Clipboard = "" }.CopyHint == "复制后点“剪贴板翻译”", "selection hints follow the clipboard shortcut");
+        foreach (var bad in new[] { "{\"Shortcuts\":null}", "{\"Shortcuts\":{\"Selection\":null}}", "{\"Shortcuts\":{\"Selection\":\"Q\"}}", "{\"Shortcuts\":{\"Selection\":\"Shift+Q\"}}",
+            "{\"Shortcuts\":{\"Selection\":\"Alt+Nope\"}}", "{\"Shortcuts\":{\"Selection\":\"Alt+W\"}}", "{\"Shortcuts\":{\"Input\":\"alt+q\"}}" }) {
+            bool rejected = false;
+            try { SettingsStore.Validate(JsonSerializer.Deserialize<AppSettings>(bad)!); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected, "invalid or duplicate shortcut rejected: " + bad);
+        }
+
         Check(RapidOcrRuntime.IsBundledPath(Path.Combine(RapidOcrRuntime.Root, "rapidocr-x-1", "tools", "python.exe"))
             && !RapidOcrRuntime.IsBundledPath(@"D:\envs\ocr\Scripts\python.exe") && !RapidOcrRuntime.IsBundledPath(RapidOcrRuntime.Root + "-other\\python.exe") && !RapidOcrRuntime.IsBundledPath(""),
             "downloaded component path recognized, custom environments are not");

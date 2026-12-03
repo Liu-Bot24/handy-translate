@@ -63,6 +63,51 @@ public sealed class AppSettings
     public bool MarkdownSource { get; set; }
     public bool MarkdownResults { get; set; } // Translation results and history.
     public string HistoryView { get; set; } = HistoryViews.Both;
+    public ShortcutSettings Shortcuts { get; set; } = new();
+}
+
+/// <summary>The five global shortcuts, saved as text such as "Alt+Q"; an empty value turns one off.</summary>
+public sealed class ShortcutSettings
+{
+    public string Selection { get; set; } = "Alt+Q";
+    public string Capture { get; set; } = "Alt+W";
+    public string Input { get; set; } = "Alt+E";
+    public string CaptureOcr { get; set; } = "Alt+R";
+    public string Clipboard { get; set; } = "Alt+C";
+
+    public string Get(Hotkey key) => key switch {
+        Hotkey.Selection => Selection, Hotkey.Capture => Capture, Hotkey.Input => Input, Hotkey.CaptureOcr => CaptureOcr, _ => Clipboard
+    };
+    public void Set(Hotkey key, string value)
+    {
+        switch (key) {
+            case Hotkey.Selection: Selection = value; break;
+            case Hotkey.Capture: Capture = value; break;
+            case Hotkey.Input: Input = value; break;
+            case Hotkey.CaptureOcr: CaptureOcr = value; break;
+            default: Clipboard = value; break;
+        }
+    }
+    public KeyChord? Chord(Hotkey key) => KeyChord.Parse(Get(key));
+    /// <summary>"Alt+Q", or "" when the shortcut is off.</summary>
+    public string Label(Hotkey key) => Chord(key)?.ToString() ?? "";
+    /// <summary>Tooltip suffix such as " (Alt+C)".</summary>
+    public string Hint(Hotkey key) => Chord(key) is { } chord ? $" ({chord})" : "";
+    /// <summary>How to translate copied text, for messages when the selection cannot be read.</summary>
+    public string CopyHint => Chord(Hotkey.Clipboard) is { } chord ? $"复制后按 {chord} 翻译" : "复制后点“剪贴板翻译”";
+
+    public void Validate()
+    {
+        var seen = new Dictionary<KeyChord, Hotkey>();
+        foreach (var key in HotkeyManager.All) {
+            var text = Get(key) ?? throw new System.IO.InvalidDataException("配置文件无效");
+            if (text.Length == 0) continue;
+            var chord = KeyChord.Parse(text) ?? throw new System.IO.InvalidDataException(HotkeyManager.Title(key) + "的快捷键无效");
+            if (!chord.HasCommandModifier) throw new System.IO.InvalidDataException(HotkeyManager.Title(key) + "的快捷键需要包含 Ctrl、Alt 或 Win");
+            if (seen.TryGetValue(chord, out var other)) throw new System.IO.InvalidDataException(HotkeyManager.Title(other) + "和" + HotkeyManager.Title(key) + "的快捷键相同");
+            seen[chord] = key;
+        }
+    }
 }
 
 /// <summary>What the history window shows for each entry.</summary>

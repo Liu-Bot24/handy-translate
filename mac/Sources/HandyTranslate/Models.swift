@@ -77,6 +77,7 @@ struct Settings: Codable, Sendable {
     var MarkdownSource = false
     var MarkdownResults = false
     var HistoryView = "both"
+    var Shortcuts = ShortcutSettings()
 
     init() {}
 
@@ -94,6 +95,7 @@ struct Settings: Codable, Sendable {
         MarkdownSource = try values.decodeIfPresent(Bool.self, forKey: .MarkdownSource) ?? MarkdownSource
         MarkdownResults = try values.decodeIfPresent(Bool.self, forKey: .MarkdownResults) ?? MarkdownResults
         HistoryView = try values.decodeIfPresent(String.self, forKey: .HistoryView) ?? HistoryView
+        Shortcuts = try values.decodeIfPresent(ShortcutSettings.self, forKey: .Shortcuts) ?? Shortcuts
         for index in Services.indices where Services[index].SystemPrompt == Service.oldPrompt {
             Services[index].SystemPrompt = Service.prompt
         }
@@ -107,6 +109,7 @@ struct Settings: Codable, Sendable {
         guard ["vision", "apple", "tesseract"].contains(Ocr.Provider) else {
             throw MessageError("配置文件中的 OCR 引擎无效")
         }
+        try Shortcuts.validate()
     }
 
     func resolveTarget(_ source: String) -> String {

@@ -9,6 +9,7 @@ struct SettingsView: View {
     @ViewState private var expanded: Set<String>
     @ViewState private var edits: [String: String] = [:]
     @ViewState private var error = ""
+    @ViewState private var shortcutError = ""
     let fixture: Bool
     let close: () -> Void
     private var visionLanguages: [(String, String)] {
@@ -244,27 +245,33 @@ struct SettingsView: View {
                     LanguageField(title: "次要语言", value: $draft.SecondaryLanguage)
                 }
             }
-            let warning = app.conflicts.isEmpty ? nil : "标为“被占用”的快捷键已被其他程序使用，关闭占用它的程序后重启随手译即可恢复。"
-            section("快捷键", note: warning, p) {
+            let warning = app.conflicts.isEmpty ? "" : "标为“被占用”的快捷键已被其他程序使用，请换一个组合键，或关闭占用它的程序后重启随手译。"
+            section("快捷键", note: "点击快捷键后按下新的组合键，需包含 ⌃、⌥ 或 ⌘；按 Delete 关闭该快捷键，按 Esc 取消。" + warning, p) {
                 VStack(spacing: 0) {
                     ForEach(Shortcut.allCases) { key in
-                        shortcutRow(key.title, key.label, app.conflicts.contains(key), p)
+                        // "Taken" describes the saved shortcut, not one just recorded.
+                        let taken = app.conflicts.contains(key) && draft.Shortcuts[key] == app.settings.Shortcuts[key]
+                        shortcutRow(key.title, taken, p) {
+                            ShortcutRecorder(value: $draft.Shortcuts[key], pause: { app.pauseShortcuts($0) },
+                                             failure: { shortcutError = $0 })
+                        }
                         Divider().overlay(p.stroke)
                     }
-                    shortcutRow("翻译输入内容", "⌘↩", false, p)
+                    shortcutRow("翻译输入内容", false, p) { KeyLabel(label: "⌘↩", width: 70) }
                     Divider().overlay(p.stroke)
-                    shortcutRow("取消 / 隐藏窗口", "Esc", false, p)
+                    shortcutRow("取消 / 隐藏窗口", false, p) { KeyLabel(label: "Esc", width: 70) }
                 }
+                if !shortcutError.isEmpty { Text(shortcutError).font(.ht(12)).foregroundStyle(p.danger) }
             }
         }
     }
 
-    private func shortcutRow(_ title: String, _ key: String, _ taken: Bool, _ p: Palette) -> some View {
+    private func shortcutRow<Key: View>(_ title: String, _ taken: Bool, _ p: Palette, @ViewBuilder key: () -> Key) -> some View {
         HStack {
             Text(title)
             Spacer()
             if taken { Text("被占用").foregroundStyle(p.danger) }
-            KeyLabel(label: key, width: 70)
+            key()
         }.font(.ht(13)).frame(height: 34)
     }
 

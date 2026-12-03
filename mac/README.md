@@ -16,7 +16,7 @@
 | 翻译输入内容 | ⌘↩ |
 | 取消当前任务或隐藏窗口 | Esc |
 
-设置和历史位于 `~/Library/Application Support/HandyTranslate/`，填写的 API Key 保存在同一目录的 `keys.json`，只有当前用户可读，不会弹出钥匙串授权框。默认文字翻译和在线图片识别使用哔哩哔哩 Index-Translate 免费接口，无需 API Key。可在「设置 → 图片识别」切换到离线 Apple Vision，或填写已安装的 Tesseract 程序路径。离线 OCR 会在本机识别图片，识别出的文字在翻译时会发送到启用的翻译服务。
+设置和历史位于 `~/Library/Application Support/HandyTranslate/`，API Key 保存在登录钥匙串。默认文字翻译和在线图片识别使用哔哩哔哩 Index-Translate 免费接口，无需 API Key。可在「设置 → 图片识别」切换到离线 Apple Vision，或填写已安装的 Tesseract 程序路径。离线 OCR 会在本机识别图片，识别出的文字在翻译时会发送到启用的翻译服务。
 
 ## 从源码构建
 
@@ -30,4 +30,4 @@
 
 默认使用临时签名，每次更新后辅助功能和屏幕录制权限需要重新授权。设置环境变量 `SIGN_IDENTITY`（证书名称或 SHA-1）后改用该代码签名证书，权限在更新后保留；证书在单独的钥匙串文件中时，再用 `SIGN_KEYCHAIN` 指定该文件，脚本会尝试以空密码解锁它。
 
-应用程序可在检查模式下运行：`--self-test`、`--interaction-test`、`--smoke`、`--invariant-test`、`--render-ui <目录>`，另有 `--bench-stream`，用于测量长译文流式显示时的 CPU 时间。检查模式不会读写你的 API Key 文件。部分检查需要在已登录的图形会话中运行，例如 `open -W -n --stdout <文件> HandyTranslate.app --args --self-test`。
+应用程序可在检查模式下运行：`--self-test`、`--interaction-test`、`--smoke`、`--invariant-test`、`--render-ui <目录>`，另有 `--bench-stream`，用于测量长译文流式显示时的 CPU 时间。会用到钥匙串的检查需要在已登录的图形会话中运行，例如 `open -W -n --stdout <文件> HandyTranslate.app --args --self-test`。

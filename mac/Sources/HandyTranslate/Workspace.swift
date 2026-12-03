@@ -113,7 +113,7 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         // Only a failed or cancelled card can ask its service again.
         let retryable = cards.filter { !$0.dismissed && ($0.cancelled || $0.result.Error != nil) }
         let inUse = keyReferences(settings).union(retryable.compactMap { $0.service?.ProtectedApiKey })
-        let removable = unusedKeys.subtracting(inUse).filter { Secrets.remove($0) }
+        let removable = unusedKeys.subtracting(inUse).filter { Keychain.remove($0) }
         unusedKeys.subtract(removable)
     }
 
@@ -122,7 +122,7 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     /// At quit no request will use a replaced key again, so remove it even while busy.
     func releaseUnusedKeys() {
-        let removable = unusedKeys.subtracting(keyReferences(settings)).filter { Secrets.remove($0) }
+        let removable = unusedKeys.subtracting(keyReferences(settings)).filter { Keychain.remove($0) }
         unusedKeys.subtract(removable)
     }
 

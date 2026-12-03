@@ -275,7 +275,7 @@ actor ChatAPI {
         var payload = body
         let identifier = value.trimmed + "\n" + body.model
         let url = try Self.endpoint(value)
-        let key = try Secrets.read(reference)
+        let key = try Keychain.read(reference)
         if stream && !noStream.contains(identifier) {
             payload.stream = true
             do { return try await perform(url, key: key, body: payload, partial: partial) }

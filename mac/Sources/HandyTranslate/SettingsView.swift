@@ -313,13 +313,13 @@ struct SettingsView: View {
             try validate(&next)
             for index in next.Services.indices {
                 if let value = edits[next.Services[index].id] {
-                    let reference = try Secrets.save(value)
+                    let reference = try Keychain.save(value)
                     next.Services[index].ProtectedApiKey = reference
                     if !reference.isEmpty { created.append(reference) }
                 }
             }
             if let value = edits[visionKey] {
-                let reference = try Secrets.save(value)
+                let reference = try Keychain.save(value)
                 next.Ocr.ProtectedApiKey = reference
                 if !reference.isEmpty { created.append(reference) }
             }
@@ -330,7 +330,7 @@ struct SettingsView: View {
             try app.setSettings(next)
             close()
         } catch {
-            for reference in created { Secrets.remove(reference) }
+            for reference in created { Keychain.remove(reference) }
             self.error = "无法保存：" + error.localizedDescription
         }
     }
@@ -441,7 +441,7 @@ private struct ModelField: View {
         load = Task {
             defer { load = nil }
             do {
-                let key = try edit.map(\.trimmed) ?? Secrets.read(reference)
+                let key = try edit.map(\.trimmed) ?? Keychain.read(reference)
                 let models = try await chat.models(endpoint: url, key: key)
                 try Task.checkCancellation()
                 items = models

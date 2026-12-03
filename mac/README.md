@@ -28,4 +28,6 @@
 
 安装包位于 `.dist/HandyTranslate-1.1.0.dmg`。如需指定输出目录和构建缓存路径，将它们依次作为脚本参数传入。
 
+默认使用临时签名，每次更新后辅助功能和屏幕录制权限需要重新授权。设置环境变量 `SIGN_IDENTITY`（证书名称或 SHA-1）后改用该代码签名证书，权限在更新后保留；证书在单独的钥匙串文件中时，再用 `SIGN_KEYCHAIN` 指定该文件，脚本会尝试以空密码解锁它。
+
 应用程序可在检查模式下运行：`--self-test`、`--interaction-test`、`--smoke`、`--invariant-test`、`--render-ui <目录>`，另有 `--bench-stream`，用于测量长译文流式显示时的 CPU 时间。会用到钥匙串的检查需要在已登录的图形会话中运行，例如 `open -W -n --stdout <文件> HandyTranslate.app --args --self-test`。

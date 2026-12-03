@@ -36,7 +36,17 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$stage/HandyTranslate.iconset" -o "$app/Contents/Resources/HandyTranslate.icns"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app"
+# A stable signing identity keeps macOS privacy permissions across updates; without one, sign ad hoc.
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+    sign_options=(--sign "$SIGN_IDENTITY" --timestamp=none)
+    if [ -n "${SIGN_KEYCHAIN:-}" ]; then
+        security unlock-keychain -p "" "$SIGN_KEYCHAIN" 2>/dev/null || true
+        sign_options+=(--keychain "$SIGN_KEYCHAIN")
+    fi
+    codesign --force "${sign_options[@]}" "$app"
+else
+    codesign --force --sign - "$app"
+fi
 codesign --verify --strict --verbose=2 "$app"
 ln -s /Applications "$stage/volume/Applications"
 

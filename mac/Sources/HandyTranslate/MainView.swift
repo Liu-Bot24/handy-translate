@@ -29,7 +29,7 @@ struct MainView: View {
                 let visible = app.cards.filter { !$0.dismissed }
                 if visible.isEmpty { empty(p) }
                 else {
-                    ScrollView {
+                    SlimScrollView {
                         LazyVStack(spacing: 12) {
                             ForEach(visible) { card in resultCard(card, p) }
                         }
@@ -100,7 +100,7 @@ struct MainView: View {
         if app.settings.MarkdownSource && !app.source.isEmpty && !editingMarkdown {
             ViewThatFits(in: .vertical) {
                 MarkdownContent(text: app.source).fixedSize(horizontal: false, vertical: true)
-                ScrollView { MarkdownContent(text: app.source) }.frame(height: 210)
+                SlimScrollView { MarkdownContent(text: app.source) }.frame(height: 210)
             }
             .frame(maxHeight: 210, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: true)
@@ -121,7 +121,7 @@ struct MainView: View {
                     TextEditor(text: $app.source)
                         .font(.ht(15))
                         .scrollContentBackground(.hidden)
-                        .background(AutohidingScrollBar())
+                        .background(SlimScrollBars())
                         .focused($editorFocused)
                         .disabled(app.busy)
                         .accessibilityLabel("原文")

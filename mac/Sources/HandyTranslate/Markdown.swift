@@ -42,7 +42,7 @@ struct MarkdownContent: View {
                         inline(line).foregroundStyle(p.muted)
                     }.fixedSize(horizontal: false, vertical: true)
                 case let .code(code):
-                    ScrollView(.horizontal) {
+                    SlimScrollView(.horizontal) {
                         Text(code).font(.system(size: 13, design: .monospaced))
                             .textSelection(.enabled).fixedSize().padding(9)
                     }.background(p.alt, in: RoundedRectangle(cornerRadius: 6))

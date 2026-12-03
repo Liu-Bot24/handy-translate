@@ -51,7 +51,7 @@ struct SettingsView: View {
                 }
                 .background(p.sidebar)
                 .overlay(alignment: .trailing) { Rectangle().fill(p.stroke).frame(width: 1) }
-                ScrollView {
+                SlimScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         switch tab {
                         case 0: services(p)
@@ -176,7 +176,7 @@ struct SettingsView: View {
                                 .padding(12).frame(height: 92).modifier(FieldBorder(p: p))
                         } else {
                             TextEditor(text: service.SystemPrompt).font(.ht(13)).scrollContentBackground(.hidden)
-                                .background(AutohidingScrollBar())
+                                .background(SlimScrollBars())
                                 .padding(7).frame(height: 92).modifier(FieldBorder(p: p))
                         }
                     }

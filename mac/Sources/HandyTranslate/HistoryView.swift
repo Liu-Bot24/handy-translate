@@ -77,7 +77,7 @@ struct HistoryView: View {
                 Text(app.history.isEmpty ? "暂无记录" : "暂无收藏")
                     .foregroundStyle(p.faint).font(.ht(12.5))
             } else {
-                ScrollView {
+                SlimScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(entries) { item in
                             Button { selection = item.id } label: { row(item, p) }.buttonStyle(.plain)
@@ -114,7 +114,7 @@ struct HistoryView: View {
                         Spacer(minLength: 2)
                         historyActions(entry, compact: compact, p)
                     }.padding(.leading, 22).padding(.trailing, 12).padding(.top, 16)
-                    ScrollView {
+                    SlimScrollView {
                         VStack(alignment: .leading, spacing: 18) {
                             if view != "target" {
                                 historyText("原文", text: entry.Source, color: p.muted, badge: nil, p)

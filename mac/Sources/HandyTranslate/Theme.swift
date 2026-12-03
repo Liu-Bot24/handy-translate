@@ -267,41 +267,91 @@ struct WindowDragArea: NSViewRepresentable {
     }
 }
 
-/// TextEditor keeps its scroll bar track visible when scroll bars are set to always show (or a mouse
-/// is connected), leaving an empty strip beside short text. This lets AppKit hide it until text overflows.
-struct AutohidingScrollBar: NSViewRepresentable {
+/// When scroll bars are set to always show (or a mouse is connected), AppKit draws a full-height track
+/// beside every scroll area, even short text. Attached to a scroll area, this hides its scroll bars until
+/// the content overflows and then draws only the knob, as the Windows version does.
+struct SlimScrollBars: NSViewRepresentable {
+    /// Inside the content of a ScrollView (see SlimScrollView), or beside the scroll view of a TextEditor.
+    var inContent = false
+
     func makeNSView(context: Context) -> Finder { Finder() }
-    func updateNSView(_ nsView: Finder, context: Context) { nsView.apply() }
+    func updateNSView(_ nsView: Finder, context: Context) { nsView.inContent = inContent; nsView.apply() }
 
     final class Finder: NSView {
+        var inContent = false
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             apply()
         }
 
-        /// The editor's scroll view is a sibling, so look in the nearest ancestors that contain one.
+        /// The scroll view is a sibling of this view, so look in the nearest ancestors that contain one.
         func apply() {
             Task { @MainActor [weak self] in
+                if self?.inContent == true {
+                    if let view = self?.enclosingScrollView { SlimScrollBars.configure(view) }
+                    return
+                }
                 var node = self?.superview
                 for _ in 0..<6 {
                     guard let current = node else { return }
-                    let found = Self.textScrollViews(in: current)
+                    let found = SlimScrollBars.scrollViews(in: current)
                     if !found.isEmpty {
-                        for view in found where !view.autohidesScrollers {
-                            view.autohidesScrollers = true
-                            view.tile()
-                        }
+                        found.forEach(SlimScrollBars.configure)
                         return
                     }
                     node = current.superview
                 }
             }
         }
+    }
 
-        private static func textScrollViews(in view: NSView) -> [NSScrollView] {
-            if let scroll = view as? NSScrollView, scroll.documentView is NSTextView { return [scroll] }
-            return view.subviews.flatMap(textScrollViews)
+    static func scrollViews(in view: NSView) -> [NSScrollView] {
+        let nested = view.subviews.flatMap(scrollViews)
+        return (view as? NSScrollView).map { [$0] + nested } ?? nested
+    }
+
+    static func configure(_ view: NSScrollView) {
+        var changed = false
+        if view.hasVerticalScroller, !(view.verticalScroller is Scroller) {
+            view.verticalScroller = Scroller(replacing: view.verticalScroller, frame: NSRect(x: 0, y: 0, width: 15, height: 100))
+            changed = true
         }
+        if view.hasHorizontalScroller, !(view.horizontalScroller is Scroller) {
+            view.horizontalScroller = Scroller(replacing: view.horizontalScroller, frame: NSRect(x: 0, y: 0, width: 100, height: 15))
+            changed = true
+        }
+        if !view.autohidesScrollers { view.autohidesScrollers = true; changed = true }
+        if changed { view.tile(); view.reflectScrolledClipView(view.contentView) }
+    }
+
+    /// Draws no track with legacy scroll bars; overlay scroll bars keep the system look.
+    final class Scroller: NSScroller {
+        override class var isCompatibleWithOverlayScrollers: Bool { true }
+
+        convenience init(replacing old: NSScroller?, frame: NSRect) {
+            self.init(frame: frame)
+            if let old { scrollerStyle = old.scrollerStyle; controlSize = old.controlSize; knobStyle = old.knobStyle }
+        }
+
+        override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+            if scrollerStyle == .overlay { super.drawKnobSlot(in: slotRect, highlight: flag) }
+        }
+    }
+}
+
+/// A ScrollView whose scroll bars are SlimScrollBars. The content is a single view.
+struct SlimScrollView<Content: View>: View {
+    var axes: Axis.Set = .vertical
+    @ViewBuilder var content: Content
+
+    init(_ axes: Axis.Set = .vertical, @ViewBuilder content: () -> Content) {
+        self.axes = axes
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView(axes) { content.background(SlimScrollBars(inContent: true)) }
     }
 }
 
@@ -344,7 +394,7 @@ struct SelectField<Value: Hashable>: View {
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(opened ? p.accent : p.strong).allowsHitTesting(false) }
         .accessibilityAddTraits(.isButton)
         .popover(isPresented: $opened, arrowEdge: .bottom) {
-            ScrollView {
+            SlimScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(items, id: \.0) { item in
                         Button {

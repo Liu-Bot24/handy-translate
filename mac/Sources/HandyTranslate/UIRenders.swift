@@ -119,13 +119,14 @@ enum UIRenders {
             try save(prefs(Settings(), 1), "settings-vision", 860, 900)
             try save(prefs(settings, 2), "settings-general", 860, 720)
             try save(prefs(settings, 2, conflict: true), "settings-general-conflict", 860, 900)
+            try save(prefs(settings, 2), "settings-general-tall", 860, 900)
         }
         print("通过：\(count) 张离屏窗口截图")
-        try await windows(directory, settings, source)
+        try await windows(directory, settings, source, long)
     }
 
     /// The real windows with the system title bar, to check the title row against the window buttons.
-    private static func windows(_ directory: URL, _ settings: Settings, _ source: String) async throws {
+    private static func windows(_ directory: URL, _ settings: Settings, _ source: String, _ long: String) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ht-render-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let desktop = DesktopApp(store: DataStore(directory: folder), integrate: false)
@@ -154,7 +155,22 @@ enum UIRenders {
                 count += 1
             }
         }
-        guard count == 6 else { throw MessageError("真实窗口截图只有 \(count) 张") }
+        // Source text taller than the box, to check the scroll bar once it is needed.
+        if let main = NSApp.windows.first(where: { $0.title == "随手译" }), let frame = main.contentView?.superview {
+            desktop.model.source = long + "\n" + long
+            for dark in [false, true] {
+                main.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                try await Task.sleep(for: .milliseconds(300))
+                frame.layoutSubtreeIfNeeded()
+                frame.displayIfNeeded()
+                guard let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { throw MessageError("无法渲染 window-main-long") }
+                frame.cacheDisplay(in: frame.bounds, to: bitmap)
+                guard let png = bitmap.representation(using: .png, properties: [:]) else { throw MessageError("无法编码 window-main-long") }
+                try png.write(to: directory.appendingPathComponent("window-main-long" + (dark ? "-dark" : "") + ".png"), options: .atomic)
+                count += 1
+            }
+        }
+        guard count == 8 else { throw MessageError("真实窗口截图只有 \(count) 张") }
         print("通过：\(count) 张真实窗口截图")
     }
 

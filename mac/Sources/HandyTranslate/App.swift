@@ -1,0 +1,243 @@
+import AppKit
+import SwiftUI
+
+@main
+struct HandyTranslate {
+    @MainActor
+    static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        let application = NSApplication.shared
+        if !arguments.isEmpty {
+            application.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                do {
+                    switch arguments.first {
+                    case "--self-test": try await Checks.selfTest()
+                    case "--interaction-test": try await Checks.interactionTest()
+                    case "--render-ui" where arguments.count == 2:
+                        try UIRenders.render(URL(fileURLWithPath: arguments[1], isDirectory: true))
+                    case "--smoke": try await Checks.smoke()
+                    default: throw MessageError("用法：HandyTranslate [--self-test | --interaction-test | --render-ui <目录> | --smoke]")
+                    }
+                    exit(EXIT_SUCCESS)
+                } catch {
+                    FileHandle.standardError.write(Data(("失败：" + error.localizedDescription + "\n").utf8))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            application.run()
+        } else {
+            application.setActivationPolicy(.accessory)
+            let delegate = DesktopApp()
+            application.delegate = delegate
+            withExtendedLifetime(delegate) { application.run() }
+        }
+    }
+}
+
+@MainActor
+final class DesktopApp: NSObject, NSApplicationDelegate {
+    let model: Workspace
+    private(set) var mainWindow: NSWindow?
+    private var settingsWindow: NSWindow?
+    private var historyWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+    private var hotkeys: Hotkeys?
+    private var keyMonitor: Any?
+    private let integrate: Bool
+    private let startupError: String
+
+    init(store: DataStore? = .standard, integrate: Bool = true) {
+        let settings: Settings
+        let error: String
+        do {
+            settings = try store?.read("settings.json", fallback: Settings()) ?? Settings()
+            error = ""
+        } catch let failure {
+            settings = Settings()
+            error = "读取设置失败：" + failure.localizedDescription
+        }
+        model = Workspace(settings: settings, store: store)
+        self.integrate = integrate
+        startupError = error
+        super.init()
+        model.status = error
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) { start() }
+
+    func start() {
+        if !startupError.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "启动失败"
+            alert.informativeText = startupError
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        NSApp.mainMenu = makeMainMenu()
+        model.showMain = { [weak self] in self?.showMain() }
+        model.hideMain = { [weak self] in self?.mainWindow?.orderOut(nil) }
+        model.showHistory = { [weak self] in self?.showHistory() }
+        model.showSettings = { [weak self] in self?.showSettings() }
+        model.pinWindow = { [weak self] pinned in self?.mainWindow?.level = pinned ? .floating : .normal }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem?.button?.image = NSImage(systemSymbolName: "translate", accessibilityDescription: "随手译")
+        statusItem?.button?.image?.isTemplate = true
+        statusItem?.button?.toolTip = "随手译"
+        statusItem?.menu = makeStatusMenu()
+
+        if integrate {
+            hotkeys = Hotkeys { [weak self] key in self?.handle(key) }
+            model.conflicts = hotkeys?.conflicts ?? []
+            if !model.conflicts.isEmpty, model.status.isEmpty {
+                let keys = Shortcut.allCases.filter { model.conflicts.contains($0) }
+                model.status = "快捷键被占用：" + keys.map(\.label).joined(separator: "、")
+            }
+        }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 {
+                if event.window === self.mainWindow { self.model.cancelOrHide(); return nil }
+                if event.window === self.historyWindow || event.window === self.settingsWindow {
+                    event.window?.close()
+                    return nil
+                }
+            }
+            if event.window === self.mainWindow, (event.keyCode == 36 || event.keyCode == 76),
+               event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command) {
+                self.model.translate()
+                return nil
+            }
+            return event
+        }
+        showMain()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationWillTerminate(_ notification: Notification) { finish() }
+
+    func finish() {
+        hotkeys?.stop()
+        model.stopSpeaking()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
+        statusItem = nil
+        for window in [mainWindow, settingsWindow, historyWindow] { window?.orderOut(nil) }
+    }
+
+    @objc func showMain() {
+        if mainWindow == nil {
+            mainWindow = window("随手译", size: CGSize(width: 820, height: 660),
+                                minimum: CGSize(width: 520, height: 460), root: MainView(app: model))
+            mainWindow?.level = model.pinned ? .floating : .normal
+        }
+        show(mainWindow)
+        model.focusRequest = UUID()
+    }
+
+    @objc func showHistory() {
+        model.loadHistory()
+        if historyWindow?.isVisible != true {
+            historyWindow = window("历史与收藏 · 随手译", size: CGSize(width: 920, height: 620),
+                                   minimum: CGSize(width: 640, height: 420),
+                                   root: HistoryView(app: model, fixture: false, close: { [weak self] in
+                                       self?.historyWindow?.close()
+                                   }))
+        }
+        show(historyWindow)
+    }
+
+    @objc func showSettings() {
+        if settingsWindow?.isVisible != true {
+            settingsWindow = window("设置 · 随手译", size: CGSize(width: 860, height: 720),
+                                    minimum: CGSize(width: 660, height: 480),
+                                    root: SettingsView(app: model, close: { [weak self] in
+                                        self?.settingsWindow?.close()
+                                    }))
+        }
+        show(settingsWindow)
+    }
+
+    private func window<Content: View>(_ title: String, size: CGSize, minimum: CGSize, root: Content) -> NSWindow {
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.title = title
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = minimum
+        window.contentView = NSHostingView(rootView: root.ignoresSafeArea())
+        window.center()
+        return window
+    }
+
+    private func show(_ window: NSWindow?) {
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func handle(_ key: Shortcut) {
+        guard !model.busy else { model.status = "请等待当前任务完成"; return }
+        switch key {
+        case .selection: model.selection()
+        case .capture: model.capture(translate: true)
+        case .input: showMain(); model.clear()
+        case .captureOCR: model.capture(translate: false)
+        case .clipboard: showMain(); model.clipboard()
+        }
+    }
+
+    @objc private func menuShortcut(_ sender: NSMenuItem) {
+        if let key = Shortcut(rawValue: UInt32(sender.tag)) { handle(key) }
+    }
+
+    private func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu()
+        for key in Shortcut.allCases {
+            let item = NSMenuItem(title: key.title, action: #selector(menuShortcut(_:)), keyEquivalent: "")
+            item.attributedTitle = NSAttributedString(string: key.title + "    " + key.label)
+            item.tag = Int(key.rawValue)
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        append("显示随手译", #selector(showMain), to: menu)
+        append("历史与收藏", #selector(showHistory), to: menu)
+        append("设置…", #selector(showSettings), to: menu)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出随手译", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        return menu
+    }
+
+    private func makeMainMenu() -> NSMenu {
+        let menu = NSMenu()
+        let app = NSMenuItem()
+        let appMenu = NSMenu()
+        append("设置…", #selector(showSettings), to: appMenu, key: ",")
+        appMenu.addItem(withTitle: "退出随手译", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.submenu = appMenu
+        menu.addItem(app)
+        let edit = NSMenuItem()
+        let edits = NSMenu(title: "编辑")
+        for (title, selector, key) in [
+            ("撤销", "undo:", "z"), ("剪切", "cut:", "x"), ("复制", "copy:", "c"),
+            ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")
+        ] {
+            edits.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
+        }
+        edit.submenu = edits
+        menu.addItem(edit)
+        return menu
+    }
+
+    private func append(_ title: String, _ action: Selector, to menu: NSMenu, key: String = "") {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        menu.addItem(item)
+    }
+}

@@ -1,0 +1,4 @@
+.build/
+.dist/
+.swiftpm/
+DEVELOPMENT_LOG.md

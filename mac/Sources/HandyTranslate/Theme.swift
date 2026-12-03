@@ -1,0 +1,344 @@
+import SwiftUI
+
+// Explicitly use the property-wrapper type. CLT ships the framework but
+// lacks the SwiftUI macro plugin used by an unqualified @State in newer SDKs.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
+struct Palette {
+    let dark: Bool
+    init(_ scheme: ColorScheme) { dark = scheme == .dark }
+    var bg: Color { pair(0xF3F4F7, 0x16171B) }
+    var surface: Color { pair(0xFFFFFF, 0x202127) }
+    var alt: Color { pair(0xF1F3F6, 0x2A2C33) }
+    var hover: Color { pair(0xE7EAEF, 0x34363E) }
+    var field: Color { pair(0xFBFBFD, 0x1B1C21) }
+    var stroke: Color { pair(0xE4E7EC, 0x2E3037) }
+    var strong: Color { pair(0xD3D8E0, 0x3D4049) }
+    var text: Color { pair(0x191C22, 0xECEDF1) }
+    var muted: Color { pair(0x5A616E, 0xA4A9B4) }
+    var faint: Color { pair(0x8C93A0, 0x737985) }
+    var accent: Color { pair(0x3C64F0, 0x5C82FF) }
+    var accentHover: Color { pair(0x3357DB, 0x7093FF) }
+    var soft: Color { pair(0xEAEFFF, 0x232D4A) }
+    var accentText: Color { pair(0x2E54D2, 0x94AFFF) }
+    var danger: Color { pair(0xD13B3B, 0xF07070) }
+    var dangerSoft: Color { pair(0xFDEEEE, 0x3A2326) }
+    var dangerStroke: Color { pair(0xF4CACA, 0x5A3034) }
+    var star: Color { pair(0xE8A317, 0xF2B63C) }
+
+    private func pair(_ light: UInt32, _ dark: UInt32) -> Color { Self.rgb(self.dark ? dark : light) }
+
+    static func rgb(_ value: UInt32) -> Color {
+        Color(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255,
+              blue: Double(value & 255) / 255)
+    }
+
+    static func badge(_ name: String) -> Color {
+        let hues: [UInt32] = [0x3C64F0, 0x0F9F8F, 0x8E4EC6, 0xE07A12, 0xD6409F, 0x0B8FCF, 0x5F9E1B]
+        let hash = name.utf16.reduce(Int32(17)) { $0 &* 31 &+ Int32($1) }
+        return rgb(hues[Int(hash & Int32.max) % hues.count])
+    }
+}
+
+extension Font {
+    static func ht(_ size: CGFloat, heading: Bool = false) -> Font {
+        .custom(heading ? "PingFangSC-Semibold" : "PingFangSC-Regular", fixedSize: size)
+    }
+
+    static func outline(_ size: CGFloat) -> Font { .system(size: size, weight: .light) }
+}
+
+enum ControlKind { case plain, outline, primary, danger, selected }
+
+struct HTButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
+    var kind: ControlKind
+    var tint: Color? = nil
+    var radius: CGFloat = 8
+    @ViewState private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let p = Palette(scheme)
+        let background: Color = {
+            switch kind {
+            case .primary: return hovered || configuration.isPressed ? p.accentHover : p.accent
+            case .selected: return p.soft
+            case .outline: return hovered ? p.alt : p.surface
+            case .danger: return hovered ? p.dangerSoft : .clear
+            case .plain: return hovered || configuration.isPressed ? p.alt : .clear
+            }
+        }()
+        let foreground: Color = {
+            switch kind {
+            case .primary: .white
+            case .danger: p.danger
+            case .selected: p.accentText
+            case .outline: p.text
+            case .plain: p.muted
+            }
+        }()
+        configuration.label.foregroundStyle(tint ?? foreground)
+            .background(background, in: RoundedRectangle(cornerRadius: radius))
+            .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(kind == .outline ? p.strong : .clear) }
+            .contentShape(RoundedRectangle(cornerRadius: radius))
+            .onHover { hovered = $0 }
+    }
+}
+
+/// The SF photo silhouette fills the landscape even in outline mode.
+struct ToolbarGlyph: View {
+    let name: String
+
+    var body: some View {
+        switch name {
+        case "doc.on.doc", "photo", "arrowtriangle.right":
+            Canvas { context, size in
+                context.scaleBy(x: size.width / 16, y: size.height / 16)
+                var path = Path()
+                switch name {
+                case "doc.on.doc":
+                    path.addRoundedRect(in: CGRect(x: 5.5, y: 5, width: 8, height: 9.5),
+                                        cornerSize: CGSize(width: 1.4, height: 1.4))
+                    path.move(to: CGPoint(x: 4, y: 11))
+                    path.addLine(to: CGPoint(x: 2.5, y: 11))
+                    path.addLine(to: CGPoint(x: 2.5, y: 2))
+                    path.addLine(to: CGPoint(x: 10.5, y: 2))
+                    path.addLine(to: CGPoint(x: 10.5, y: 3.4))
+                case "photo":
+                    path.addRoundedRect(in: CGRect(x: 1.5, y: 1.5, width: 13, height: 13),
+                                        cornerSize: CGSize(width: 2, height: 2))
+                    path.move(to: CGPoint(x: 2, y: 11.5))
+                    path.addLine(to: CGPoint(x: 6.5, y: 7))
+                    path.addLine(to: CGPoint(x: 14, y: 13))
+                    path.addEllipse(in: CGRect(x: 9.2, y: 4, width: 1.7, height: 1.7))
+                default:
+                    path.move(to: CGPoint(x: 1.6, y: 2))
+                    path.addLine(to: CGPoint(x: 14.5, y: 8))
+                    path.addLine(to: CGPoint(x: 1.6, y: 14))
+                    path.addLine(to: CGPoint(x: 4.4, y: 8))
+                    path.closeSubpath()
+                    path.move(to: CGPoint(x: 4.4, y: 8))
+                    path.addLine(to: CGPoint(x: 10, y: 8))
+                }
+                context.stroke(path, with: .foreground, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+            }.frame(width: 14, height: 14)
+        default:
+            Image(systemName: name).font(.outline(14)).environment(\.symbolVariants, .none)
+        }
+    }
+}
+
+struct IconButton: View {
+    var icon: String
+    var tip: String
+    var active = false
+    var literal = false
+    var tint: Color? = nil
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if literal { Text(icon).font(.ht(13)) }
+                else { ToolbarGlyph(name: icon) }
+            }
+            .font(.ht(13))
+            .frame(width: 30, height: 28)
+        }
+        .buttonStyle(HTButtonStyle(kind: active ? .selected : .plain, tint: tint))
+        .help(tip)
+        .accessibilityLabel(tip)
+    }
+}
+
+struct TextButton: View {
+    var title: String
+    var icon: String? = nil
+    var kind: ControlKind = .plain
+    var minWidth: CGFloat = 0
+    var height: CGFloat = 34
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if let icon { ToolbarGlyph(name: icon) }
+                if !title.isEmpty { Text(title).lineLimit(1) }
+            }
+            .font(.ht(13))
+            .padding(.horizontal, 10)
+            .frame(minWidth: minWidth, minHeight: height, maxHeight: height)
+        }.buttonStyle(HTButtonStyle(kind: kind))
+    }
+}
+
+struct BrandMark: View {
+    var size: CGFloat
+    var body: some View {
+        Text("译").font(.system(size: size * 0.58, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(LinearGradient(colors: [Palette.rgb(0x6A8BFF), Palette.rgb(0x3A52E0)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: size * 0.26))
+    }
+}
+
+struct HeaderBar<Actions: View>: View {
+    let title: String
+    let actions: Actions
+    let fixture: Bool
+
+    init(_ title: String, fixture: Bool = false, @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.fixture = fixture
+        self.actions = actions()
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if fixture {
+                HStack(spacing: 7) {
+                    ForEach([0xFF5F57, 0xFEBC2E, 0x28C840] as [UInt32], id: \.self) { hue in
+                        Circle().fill(Palette.rgb(hue)).frame(width: 12, height: 12)
+                    }
+                }
+                .accessibilityHidden(true)
+                .frame(width: 62)
+            } else {
+                Color.clear.frame(width: 62)
+            }
+            BrandMark(size: 20)
+            Text(title).font(.ht(14, heading: true))
+            Spacer()
+            actions
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(WindowDragArea().allowsHitTesting(false))
+    }
+}
+
+struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    private final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+}
+
+struct KeyLabel: View {
+    @Environment(\.colorScheme) private var scheme
+    let label: String
+    var width: CGFloat = 52
+
+    var body: some View {
+        let p = Palette(scheme)
+        Text(label).font(.ht(11))
+            .foregroundStyle(p.muted).frame(width: width, height: 22)
+            .background(p.alt, in: RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(p.stroke) }
+    }
+}
+
+struct SelectField<Value: Hashable>: View {
+    @Environment(\.colorScheme) private var scheme
+    @Binding var value: Value
+    let items: [(Value, String)]
+    var height: CGFloat = 34
+    @ViewState private var opened = false
+
+    var body: some View {
+        let p = Palette(scheme)
+        Button { opened.toggle() } label: {
+            HStack {
+                Text(items.first { $0.0 == value }?.1 ?? "").lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down").font(.ht(8)).foregroundStyle(p.muted)
+            }
+            .font(.ht(13))
+            .padding(.horizontal, 12)
+            .frame(height: height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(p.field, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(opened ? p.accent : p.strong).allowsHitTesting(false) }
+        .accessibilityAddTraits(.isButton)
+        .popover(isPresented: $opened, arrowEdge: .bottom) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(items, id: \.0) { item in
+                        Button {
+                            value = item.0
+                            opened = false
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark").opacity(value == item.0 ? 1 : 0)
+                                Text(item.1)
+                                Spacer(minLength: 4)
+                            }.font(.ht(13)).padding(.horizontal, 9).frame(minHeight: 25)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(HTButtonStyle(kind: value == item.0 ? .selected : .plain))
+                    }
+                }.padding(5)
+            }
+            .frame(minWidth: 150, idealWidth: 235, maxWidth: 420)
+            .frame(height: min(CGFloat(items.count * 27 + 10), 330))
+            .background(p.surface)
+        }
+    }
+}
+
+struct HTSwitch: ToggleStyle {
+    @Environment(\.colorScheme) private var scheme
+    func makeBody(configuration: Configuration) -> some View {
+        let p = Palette(scheme)
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 9) {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule().fill(configuration.isOn ? p.accent : p.field)
+                    Capsule().strokeBorder(configuration.isOn ? p.accent : p.faint)
+                    Circle().fill(configuration.isOn ? .white : p.muted)
+                        .frame(width: 13, height: 13).padding(.horizontal, 4)
+                }.frame(width: 40, height: 20)
+                configuration.label.font(.ht(13))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isOn ? "开启" : "关闭")
+    }
+}
+
+extension View {
+    func card(_ p: Palette, radius: CGFloat = 13, shadow: Bool = false, failed: Bool = false) -> some View {
+        background {
+            RoundedRectangle(cornerRadius: radius)
+                .fill(failed ? p.dangerSoft : p.surface)
+                .shadow(color: .black.opacity(shadow ? (p.dark ? 0.18 : 0.06) : 0), radius: 4, y: 2)
+        }
+        .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(failed ? p.dangerStroke : p.stroke).allowsHitTesting(false) }
+    }
+
+    func pointCursor(_ enabled: Bool = true) -> some View { modifier(PointCursor(enabled: enabled)) }
+}
+
+private struct PointCursor: ViewModifier {
+    let enabled: Bool
+    @ViewState private var entered = false
+    func body(content: Content) -> some View {
+        content.onHover { inside in
+            if inside && enabled && !entered { NSCursor.pointingHand.push(); entered = true }
+            if !inside { reset() }
+        }
+        .onChange(of: enabled) { _, active in if !active { reset() } }
+        .onDisappear { reset() }
+    }
+
+    private func reset() {
+        if entered { NSCursor.pop(); entered = false }
+    }
+}

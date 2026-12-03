@@ -1,0 +1,487 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ResultCard: Identifiable {
+    let id: String
+    var result: Translation
+    var service: Service? = nil
+    var generating = false
+    var cancelled = false
+    var folded = false
+    var dismissed = false
+    var isOCR = false
+}
+
+@MainActor
+final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    @Published var settings: Settings
+    @Published var source = ""
+    @Published var focusRequest = UUID()
+    @Published var target = "自动"
+    @Published var cards: [ResultCard] = []
+    @Published var history: [HistoryEntry] = []
+    @Published var status = ""
+    @Published var busy = false
+    @Published var pinned = false
+    @Published var speaking: String?
+    @Published var historyError = ""
+    @Published var conflicts: Set<Shortcut> = []
+    let store: DataStore?
+    let chat: ChatAPI
+    var showMain: () -> Void = {}
+    var hideMain: () -> Void = {}
+    var showSettings: () -> Void = {}
+    var showHistory: () -> Void = {}
+    var pinWindow: (Bool) -> Void = { _ in }
+    private var operation: Task<Void, Never>?
+    private var speech: AVSpeechSynthesizer?
+    private var utterance: AVSpeechUtterance?
+    private var runSource = ""
+    private var runTarget = ""
+    private var shownTarget = ""
+    private var savedRun: String?
+    private var unusedKeys = Set<String>()
+
+    init(settings: Settings = Settings(), store: DataStore? = nil, chat: ChatAPI = ChatAPI()) {
+        self.settings = settings
+        self.store = store
+        self.chat = chat
+        super.init()
+    }
+
+    func loadHistory() {
+        guard let store else { return }
+        do {
+            history = try store.read("history.json", fallback: [])
+            historyError = ""
+        } catch {
+            historyError = "读取历史失败：" + error.localizedDescription
+        }
+    }
+
+    func setSettings(_ value: Settings) throws {
+        try value.validate()
+        try store?.write(value, to: "settings.json")
+        unusedKeys.formUnion(keyReferences(settings).subtracting(keyReferences(value)))
+        settings = value
+        reapKeys()
+    }
+
+    private func keyReferences(_ settings: Settings) -> Set<String> {
+        Set(settings.Services.map(\.ProtectedApiKey) + [settings.Ocr.ProtectedApiKey])
+    }
+
+    private func reapKeys() {
+        guard !busy else { return }
+        let inUse = keyReferences(settings).union(cards.compactMap { $0.dismissed ? nil : $0.service?.ProtectedApiKey })
+        let removable = unusedKeys.subtracting(inUse).filter { Keychain.remove($0) }
+        unusedKeys.subtract(removable)
+    }
+
+    func changeSettings(_ change: (inout Settings) -> Void) {
+        var next = settings
+        change(&next)
+        do { try setSettings(next) }
+        catch { status = "设置保存失败：" + error.localizedDescription }
+    }
+
+    func editHistory(_ change: (inout [HistoryEntry]) throws -> Void) {
+        do {
+            var entries: [HistoryEntry]
+            if let store { entries = try store.read("history.json", fallback: []) }
+            else { entries = history }
+            try change(&entries)
+            try store?.write(entries, to: "history.json")
+            history = entries
+            historyError = ""
+        } catch {
+            historyError = "历史记录保存失败：" + error.localizedDescription
+            status = historyError
+        }
+    }
+
+    func reuse(_ text: String) {
+        guard !busy else { return }
+        source = text
+        showMain()
+    }
+
+    func clear() {
+        guard !busy else { return }
+        stopSpeaking()
+        source = ""
+        cards = []
+        status = ""
+        savedRun = nil
+        reapKeys()
+        focusRequest = UUID()
+    }
+
+    func cancelOrHide() {
+        if busy { operation?.cancel() }
+        else { hideMain() }
+    }
+
+    func togglePin() {
+        pinned.toggle()
+        pinWindow(pinned)
+    }
+
+    func fold(_ id: String) {
+        if let index = cards.firstIndex(where: { $0.id == id }) { cards[index].folded.toggle() }
+    }
+
+    func dismiss(_ id: String) {
+        if let index = cards.firstIndex(where: { $0.id == id }) {
+            cards[index].dismissed = true
+            if !busy { setFailureStatus(); reapKeys() }
+        }
+    }
+
+    func retry(_ id: String) {
+        guard !busy, let card = cards.first(where: { $0.id == id }), !card.dismissed,
+              let service = card.service, card.result.Error != nil || card.cancelled else { return }
+        let stream = settings.StreamOutput
+        status = "正在重试 \(service.Name)…"
+        launch {
+            self.beginCard(id, name: service.Name, service: service)
+            await self.translateCard(id, text: self.runSource, language: self.runTarget, service: service, stream: stream)
+            if Task.isCancelled {
+                self.status = "已取消"
+                return
+            }
+            self.setFailureStatus()
+            if self.cards.first(where: { $0.id == id })?.result.Error == nil { self.saveRun(update: true) }
+        }
+    }
+
+    func translate() {
+        guard !busy else { return }
+        let text = source.trimmed
+        guard !text.isEmpty else { status = "请输入要翻译的文本"; return }
+        let enabled = settings.Services.filter(\.Enabled)
+        guard !enabled.isEmpty else { status = "没有已启用的翻译服务，请在设置中添加"; return }
+        guard enabled.count <= 12 else { status = "翻译失败：最多同时启用 12 个翻译服务"; return }
+        let language = target == "自动" ? settings.resolveTarget(text) : target
+        let shown = target == "自动" ? displayTarget(language) : target
+        let stream = settings.StreamOutput
+        stopSpeaking()
+        cards = []
+        savedRun = nil
+        runSource = text
+        runTarget = language
+        shownTarget = shown
+        status = "正在翻译…"
+        launch {
+            await withTaskGroup(of: Void.self) { group in
+                var remaining = enabled.makeIterator()
+                for _ in 0..<min(4, enabled.count) {
+                    if let service = remaining.next() {
+                        group.addTask { await self.translateNewCard(text, language, service, stream) }
+                    }
+                }
+                while await group.next() != nil {
+                    if !Task.isCancelled, let service = remaining.next() {
+                        group.addTask { await self.translateNewCard(text, language, service, stream) }
+                    }
+                }
+            }
+            if Task.isCancelled { self.status = "已取消" }
+            else {
+                self.setFailureStatus()
+                self.saveRun()
+            }
+        }
+    }
+
+    private func translateNewCard(_ text: String, _ language: String, _ service: Service, _ stream: Bool) async {
+        guard !Task.isCancelled else { return }
+        beginCard(service.id, name: service.Name, service: service)
+        await translateCard(service.id, text: text, language: language, service: service, stream: stream)
+    }
+
+    private func translateCard(_ id: String, text: String, language: String, service: Service, stream: Bool) async {
+        let start = ContinuousClock.now
+        do {
+            guard !service.Model.trimmed.isEmpty else { throw MessageError("未设置模型") }
+            let prompt = service.SystemPrompt.replacingOccurrences(of: "{target}", with: language)
+            let answer = try await chat.ask(endpoint: service.Endpoint, reference: service.ProtectedApiKey,
+                body: ChatBody(model: service.Model, messages: [
+                    ChatMessage(role: "system", text: prompt), ChatMessage(role: "user", text: text)
+                ]), stream: stream, partial: { await self.updatePartial(id, $0) })
+            try Task.checkCancellation()
+            guard !answer.text.trimmed.isEmpty else { throw MessageError("未返回译文") }
+            finishCard(id, answer: answer, start: start)
+        } catch {
+            failCard(id, error: error, start: start)
+        }
+    }
+
+    private func beginCard(_ id: String, name: String, service: Service? = nil) {
+        let card = ResultCard(id: id, result: Translation(ServiceName: name, Text: ""), service: service, generating: true)
+        if let index = cards.firstIndex(where: { $0.id == id }) { cards[index] = card }
+        else { cards.append(card) }
+    }
+
+    private func updatePartial(_ id: String, _ text: String) {
+        guard let index = cards.firstIndex(where: { $0.id == id && $0.generating }) else { return }
+        cards[index].result.Text = text
+    }
+
+    private func finishCard(_ id: String, answer: ChatAnswer, start: ContinuousClock.Instant) {
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        cards[index].generating = false
+        cards[index].result.Text = answer.text
+        cards[index].result.elapsed = milliseconds(start.duration(to: .now))
+        cards[index].result.first = answer.first
+    }
+
+    private func failCard(_ id: String, error: Error, start: ContinuousClock.Instant) {
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        cards[index].generating = false
+        cards[index].result.elapsed = milliseconds(start.duration(to: .now))
+        if Task.isCancelled || error is CancellationError {
+            cards[index].cancelled = true
+        } else {
+            cards[index].result.Error = error.localizedDescription
+        }
+    }
+
+    private func displayTarget(_ language: String) -> String {
+        if language == settings.PrimaryLanguage || language == settings.SecondaryLanguage { return language }
+        return "\(settings.PrimaryLanguage) / \(settings.SecondaryLanguage)"
+    }
+
+    private func setFailureStatus() {
+        let failed = cards.filter { !$0.dismissed && $0.result.Error != nil }.count
+        status = failed == 0 ? "" : "\(failed) 个服务失败"
+    }
+
+    private func saveRun(update: Bool = false) {
+        guard settings.SaveHistory else { return }
+        let results = cards.filter { !$0.cancelled && !$0.generating }.map(\.result)
+        guard results.contains(where: { $0.Error == nil }) else { return }
+        if update, let savedRun {
+            editHistory { entries in
+                if let index = entries.firstIndex(where: { $0.id == savedRun }) { entries[index].Results = results }
+            }
+        } else {
+            let entry = HistoryEntry(Source: runSource, Target: shownTarget, Results: results)
+            editHistory {
+                $0.insert(entry, at: 0)
+                $0 = $0.enumerated().filter { $0.offset < 300 || $0.element.Favorite }.map(\.element)
+            }
+            if history.first?.id == entry.id { savedRun = entry.id }
+        }
+    }
+
+    private func launch(_ body: @escaping @MainActor () async -> Void,
+                        then: @escaping @MainActor () -> Void = {}) {
+        busy = true
+        operation = Task {
+            await body()
+            self.busy = false
+            self.operation = nil
+            self.reapKeys()
+            if !Task.isCancelled { then() }
+        }
+    }
+
+    func clipboard(_ pasteboard: NSPasteboard = .general) {
+        guard !busy else { status = "请等待当前任务完成"; return }
+        if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
+            image(data, translate: true)
+        } else if let text = pasteboard.string(forType: .string) {
+            source = text
+            if text.trimmed.isEmpty { status = "剪贴板为空" }
+            else { translate() }
+        } else {
+            source = ""
+            status = "剪贴板中没有文本或图片"
+        }
+    }
+
+    func openImage() {
+        guard !busy else { status = "请等待当前任务完成"; return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            do { self?.image(try Data(contentsOf: url), translate: false) }
+            catch { self?.status = "无法打开图片：" + error.localizedDescription }
+        }
+    }
+
+    func image(_ data: Data, translate: Bool) {
+        guard !busy else { status = "请等待当前任务完成"; return }
+        let ocr = settings.Ocr
+        let stream = settings.StreamOutput
+        if translate && ocr.Provider == "vision" && ocr.TranslateImage {
+            directImage(data, settings: ocr, stream: stream)
+            return
+        }
+        status = "正在识别文字…"
+        var shouldTranslate = false
+        launch({
+            do {
+                let text = try await OCR.recognize(data, settings: ocr, chat: self.chat, stream: stream) {
+                    await self.setRecognized($0)
+                }
+                try Task.checkCancellation()
+                self.source = text
+                if text.trimmed.isEmpty { self.status = "未识别到文字" }
+                else if translate {
+                    shouldTranslate = true
+                } else {
+                    self.stopSpeaking()
+                    self.cards = [ResultCard(id: UUID().uuidString,
+                        result: Translation(ServiceName: "识别结果 · " + OCR.name(ocr.Provider), Text: text), isOCR: true)]
+                    self.status = ""
+                }
+            } catch {
+                self.status = Task.isCancelled ? "已取消" : "识别失败：" + error.localizedDescription
+            }
+        }, then: { if shouldTranslate { self.translate() } })
+    }
+
+    private func directImage(_ data: Data, settings ocr: OCRSettings, stream: Bool) {
+        let language = target == "自动"
+            ? "\(settings.PrimaryLanguage)（如果图片中的文字已经是 \(settings.PrimaryLanguage)，则翻译为 \(settings.SecondaryLanguage)）"
+            : target
+        let name = "图片翻译 · " + ocr.Model
+        let id = UUID().uuidString
+        stopSpeaking()
+        cards = []
+        savedRun = nil
+        source = ""
+        shownTarget = target == "自动" ? displayTarget(language) : target
+        status = "正在翻译图片…"
+        beginCard(id, name: name)
+        launch {
+            async let recognition = self.recognizeImageSource(data, settings: ocr, stream: stream)
+            await self.translateImageCard(id, data: data, language: language, settings: ocr, stream: stream)
+            let recognitionError = await recognition
+            if Task.isCancelled { self.status = "已取消"; return }
+            if self.cards.first?.result.Error != nil { self.status = "图片翻译失败"; return }
+            self.status = recognitionError.map { "原文识别失败：" + $0 } ?? ""
+            self.runSource = self.source.trimmed.isEmpty ? "（图片）" : self.source
+            self.saveRun()
+        }
+    }
+
+    private func translateImageCard(_ id: String, data: Data, language: String, settings: OCRSettings, stream: Bool) async {
+        let start = ContinuousClock.now
+        do {
+            let prompt = OCR.translationPrompt.replacingOccurrences(of: "{target}", with: language)
+            let answer = try await OCR.vision(data, prompt: prompt, settings: settings, chat: chat, stream: stream,
+                                             partial: { await self.updatePartial(id, $0) })
+            try Task.checkCancellation()
+            guard !answer.text.trimmed.isEmpty else { throw MessageError("未返回译文") }
+            finishCard(id, answer: ChatAnswer(text: answer.text.trimmed, first: answer.first), start: start)
+        } catch {
+            failCard(id, error: error, start: start)
+        }
+    }
+
+    private func recognizeImageSource(_ data: Data, settings: OCRSettings, stream: Bool) async -> String? {
+        do {
+            source = try await OCR.recognize(data, settings: settings, chat: chat, stream: stream) {
+                await self.setRecognized($0)
+            }
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    private func setRecognized(_ value: String) { source = value }
+
+    func capture(translate: Bool) {
+        guard !busy else { status = "请等待当前任务完成"; return }
+        guard CGPreflightScreenCaptureAccess() else {
+            showMain()
+            status = "请在系统设置中授予随手译屏幕录制权限"
+            return
+        }
+        hideMain()
+        var picture: Data?
+        launch({
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                picture = try await ScreenSelection.capture()
+                self.showMain()
+                if picture == nil { self.status = "" }
+            } catch {
+                self.showMain()
+                self.status = Task.isCancelled ? "已取消" : "截图失败：" + error.localizedDescription
+            }
+        }, then: { if let picture { self.image(picture, translate: translate) } })
+    }
+
+    func selection() {
+        guard !busy else { status = "请等待当前任务完成"; return }
+        var shouldTranslate = false
+        launch({
+            do {
+                let text = try await SelectionReader.read()
+                self.showMain()
+                self.source = text
+                shouldTranslate = !text.trimmed.isEmpty
+                if !shouldTranslate { self.status = "未获取到选中的文字" }
+            } catch {
+                self.showMain()
+                self.status = Task.isCancelled ? "已取消" : error.localizedDescription
+            }
+        }, then: { if shouldTranslate { self.translate() } })
+    }
+
+    static func speechLanguage(_ text: String) -> String {
+        let scalars = text.unicodeScalars
+        for (range, language) in [(UInt32(0x3040)...0x30FF, "ja-JP"), (0xAC00...0xD7AF, "ko-KR"),
+                                  (0x3400...0x9FFF, "zh-CN"), (0x0400...0x04FF, "ru-RU")] {
+            if scalars.contains(where: { range.contains($0.value) }) { return language }
+        }
+        return "en-US"
+    }
+
+    func say(_ text: String, id: String, markdown: Bool, volume: Float = 1) {
+        if speaking == id { stopSpeaking(); return }
+        stopSpeaking()
+        let text = markdown ? MarkdownContent.plainText(text) : text
+        guard !text.trimmed.isEmpty else { return }
+        let voice = AVSpeechUtterance(string: text)
+        voice.voice = AVSpeechSynthesisVoice(language: Self.speechLanguage(text))
+        voice.volume = volume
+        if speech == nil {
+            speech = AVSpeechSynthesizer()
+            speech?.delegate = self
+        }
+        utterance = voice
+        speaking = id
+        speech?.speak(voice)
+    }
+
+    func stopSpeaking() {
+        utterance = nil
+        speaking = nil
+        speech?.stopSpeaking(at: .immediate)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let identity = ObjectIdentifier(utterance)
+        Task { @MainActor in
+            if self.utterance.map(ObjectIdentifier.init) == identity {
+                self.utterance = nil
+                self.speaking = nil
+            }
+        }
+    }
+}
+
+@MainActor
+func copyText(_ text: String) {
+    guard !text.isEmpty else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+}

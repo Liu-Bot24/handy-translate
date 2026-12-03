@@ -1,0 +1,158 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+enum UIRenders {
+    static func render(_ directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var settings = Settings()
+        settings.SaveHistory = false
+        settings.SecondaryLanguage = "Tiếng Việt"
+        settings.Services = [
+            Service(Name: "翻译服务 A（示例）", Endpoint: "https://example.com/v1/chat/completions"),
+            Service(Name: "翻译服务 B（示例）", Endpoint: "https://example.org/v1/chat/completions")
+        ]
+        settings.Ocr.Provider = "apple"
+        var markdown = settings
+        markdown.MarkdownSource = true
+        markdown.MarkdownResults = true
+
+        let source = "Good tools should make everyday work easier.\nSelect a sentence, press a shortcut, and keep your focus."
+        let results = [
+            Translation(ServiceName: settings.Services[0].Name, Text: "好用的工具应该让日常工作更轻松。\n选中一句话，按下快捷键，继续专注当前任务。", elapsed: 842),
+            Translation(ServiceName: settings.Services[1].Name, Text: "好的工具能简化日常工作。\n只需选中文字、按下快捷键，就能在不中断思路的情况下获得翻译。", elapsed: 1537)
+        ]
+        let markdownSource = "## Release notes\n- **Faster** startup, *smaller* package\n- Press `⌘↩` to translate"
+        let markdownResults = [
+            Translation(ServiceName: settings.Services[0].Name, Text: """
+            ## 更新说明
+
+            **说明：**以下为示例。
+
+            1. **启动更快**，*安装包更小*
+            2. 按 `⌘↩` 翻译，等待 10~20 秒
+               - 嵌套项 ~~已删除~~
+
+            > 引用：保持专注。
+
+            | 快捷键 | 功能 |
+            | --- | :---: |
+            | ⌥Q | 划词翻译 |
+            | ⌥W | 截图翻译 |
+
+            ```
+            code block 代码
+            ```
+
+            详见 [文档](https://example.com/docs)。
+            """),
+            Translation(ServiceName: settings.Services[1].Name, Text: "第一行\n第二行（单个换行保留）")
+        ]
+        let date = ISO8601DateFormatter().date(from: "2026-10-21T14:30:00+08:00")!
+        let entries = [
+            HistoryEntry(Time: date, Source: source, Target: "简体中文", Results: results, Favorite: true),
+            HistoryEntry(Time: date.addingTimeInterval(-1200), Source: "这是界面示例，不会读取或修改历史记录。", Target: "English",
+                         Results: [Translation(ServiceName: results[0].ServiceName, Text: "This is a UI sample. It does not read or modify history.")])
+        ]
+        let markdownEntries = [HistoryEntry(Time: date, Source: markdownSource, Target: "简体中文", Results: markdownResults)]
+        let long = (1...12).map { "第 \($0) 段：好用的工具应该让日常工作更轻松，选中一句话，按下快捷键，继续专注当前任务。" }.joined(separator: "\n")
+        let folded = [
+            Translation(ServiceName: results[0].ServiceName, Text: long, elapsed: 3749),
+            Translation(ServiceName: results[1].ServiceName, Text: long, elapsed: 28920),
+            Translation(ServiceName: "翻译服务 C（示例）", Text: "短结果折叠后保持原样。", elapsed: 610)
+        ]
+
+        var count = 0
+        for dark in [false, true] {
+            let suffix = dark ? "-dark" : ""
+            func save<V: View>(_ view: V, _ name: String, _ width: Int, _ height: Int) throws {
+                try capture(view, directory.appendingPathComponent(name + suffix + ".png"), width, height, dark)
+                count += 1
+            }
+            func main(_ value: Settings, _ text: String, _ results: [Translation], busy: Bool = false, folds: Set<Int> = []) -> MainView {
+                let app = Workspace(settings: value)
+                app.source = text
+                app.cards = results.enumerated().map { index, result in
+                    ResultCard(id: String(index), result: result,
+                               service: result.Error == nil ? nil : value.Services.first,
+                               generating: busy, folded: folds.contains(index))
+                }
+                app.busy = busy
+                app.status = busy ? "正在翻译…" : ""
+                return MainView(app: app, fixture: true)
+            }
+            func history(_ list: [HistoryEntry], mode: String = "both", markdown: Bool = false) -> HistoryView {
+                var value = Settings()
+                value.MarkdownResults = markdown
+                value.HistoryView = mode
+                let app = Workspace(settings: value)
+                app.history = list
+                return HistoryView(app: app, fixture: true, close: {})
+            }
+            func prefs(_ value: Settings, _ tab: Int, conflict: Bool = false) -> SettingsView {
+                let app = Workspace(settings: value)
+                if conflict { app.conflicts = [.selection, .clipboard] }
+                return SettingsView(app: app, tab: tab, fixture: true, close: {})
+            }
+            try save(main(settings, source, folded, folds: [0, 2]), "main-folded", 820, 1000)
+            try save(main(settings, source, results), "main-results", 820, 660)
+            try save(main(markdown, markdownSource, markdownResults), "main-markdown", 820, 1000)
+            try save(main(settings, "", []), "main-empty", 820, 660)
+            try save(main(settings, source, results), "main-narrow", 520, 660)
+            try save(main(settings, source, [], busy: true), "main-busy", 820, 660)
+            try save(main(settings, "Example text for failure rendering.",
+                          [Translation(ServiceName: "失败状态示例", Text: "", Error: "无法连接服务，请检查网络和接口地址")]),
+                     "main-error", 820, 660)
+            try save(history(entries), "history", 920, 620)
+            try save(history(markdownEntries, markdown: true), "history-markdown", 920, 900)
+            try save(history(entries, mode: "target"), "history-target", 920, 620)
+            try save(history(entries, mode: "source"), "history-source", 920, 620)
+            try save(history([]), "history-empty", 920, 620)
+            try save(prefs(settings, 0), "settings-services", 860, 720)
+            try save(prefs(settings, 0), "settings-services-actions", 860, 1040)
+            try save(prefs(settings, 1), "settings-ocr", 860, 720)
+            var local = Settings()
+            local.Ocr.Provider = "apple"
+            try save(prefs(local, 1), "settings-windows-ocr", 860, 720)
+            local.Ocr.Provider = "tesseract"
+            try save(prefs(local, 1), "settings-tesseract", 860, 720)
+            try save(prefs(Settings(), 1), "settings-vision", 860, 900)
+            try save(prefs(settings, 2), "settings-general", 860, 720)
+            try save(prefs(settings, 2, conflict: true), "settings-general-conflict", 860, 900)
+        }
+        print("通过：\(count) 张离屏窗口截图")
+    }
+
+    private static func capture<V: View>(_ view: V, _ output: URL, _ width: Int, _ height: Int, _ dark: Bool) throws {
+        let size = NSSize(width: width, height: height)
+        let bounds = NSRect(origin: .zero, size: size)
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        let content = view.environment(\.colorScheme, dark ? .dark : .light)
+            .frame(width: CGFloat(width), height: CGFloat(height)).ignoresSafeArea()
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        window.contentView = host
+        host.frame = bounds
+        appearance.performAsCurrentDrawingAppearance {
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+        }
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+            throw MessageError("无法渲染 " + output.lastPathComponent)
+        }
+        bitmap.size = size
+        appearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: bounds, to: bitmap) }
+        guard let pixels = bitmap.bitmapData,
+              (0..<height).allSatisfy({ row in (0..<width).allSatisfy { pixels[row * bitmap.bytesPerRow + $0 * 4 + 3] >= 250 } }),
+              let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw MessageError("截图存在透明像素：" + output.lastPathComponent)
+        }
+        try png.write(to: output, options: .atomic)
+        window.contentView = nil
+        window.close()
+    }
+}

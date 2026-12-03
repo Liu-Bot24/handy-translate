@@ -415,18 +415,18 @@ enum Checks {
             }
             try await Task.sleep(for: .milliseconds(160))
         }
-        try await click(744, 217)
+        try await click(744, 213)
         try await until { !model.busy && model.cards.first?.result.Error != nil }
         try report.check(server.requests.count == 1, "点击翻译按钮触发回环请求")
-        try await click(120, 344)
+        try await click(120, 340)
         try await until { !model.busy && model.cards.first?.result.Text == "重试成功" }
         try report.check(server.requests.count == 2, "点击失败卡片正文完成原位重试")
-        try await click(110, 306)
+        try await click(110, 302)
         try report.check(model.cards.first?.folded == true, "点击结果标题折叠")
         model.settings.Services[0].Model = "status429"
-        try await click(744, 217)
+        try await click(744, 213)
         try await until { !model.busy && model.cards.first?.result.Error != nil }
-        try await click(768, 307)
+        try await click(768, 303)
         try report.check(model.cards.first?.dismissed == true && server.requests.count == 3, "点击关闭按钮只关闭失败卡片")
         desktop.showHistory()
         desktop.showSettings()

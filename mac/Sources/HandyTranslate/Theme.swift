@@ -11,6 +11,7 @@ struct Palette {
     var surface: Color { pair(0xFFFFFF, 0x202127) }
     var alt: Color { pair(0xF1F3F6, 0x2A2C33) }
     var hover: Color { pair(0xE7EAEF, 0x34363E) }
+    var sidebar: Color { pair(0xECEEF2, 0x1C1D22) }
     var field: Color { pair(0xFBFBFD, 0x1B1C21) }
     var stroke: Color { pair(0xE4E7EC, 0x2E3037) }
     var strong: Color { pair(0xD3D8E0, 0x3D4049) }
@@ -195,27 +196,66 @@ struct HeaderBar<Actions: View>: View {
         self.actions = actions()
     }
 
+    @Environment(\.windowChrome) private var chrome
+
+    // The title row shares the system title bar: it starts after the window
+    // buttons and is as tall as the bar, so both are centered on one line.
     var body: some View {
         HStack(spacing: 8) {
-            if fixture {
-                HStack(spacing: 7) {
-                    ForEach([0xFF5F57, 0xFEBC2E, 0x28C840] as [UInt32], id: \.self) { hue in
-                        Circle().fill(Palette.rgb(hue)).frame(width: 12, height: 12)
-                    }
-                }
-                .accessibilityHidden(true)
-                .frame(width: 62)
-            } else {
-                Color.clear.frame(width: 62)
-            }
-            BrandMark(size: 20)
-            Text(title).font(.ht(14, heading: true))
+            if !title.isEmpty { Text(title).font(.ht(14, heading: true)) }
             Spacer()
             actions
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
+        .padding(.leading, chrome.leading).padding(.trailing, 12)
+        .frame(height: chrome.height)
+        .background(alignment: .leading) { if fixture { WindowButtonsFixture() } }
         .background(WindowDragArea().allowsHitTesting(false))
+    }
+}
+
+/// Where the system window buttons sit, measured from the real window.
+struct WindowChrome: Sendable {
+    var height: CGFloat = 40
+    var leading: CGFloat = 86
+
+    init(height: CGFloat = 40, leading: CGFloat = 86) {
+        self.height = height
+        self.leading = leading
+    }
+
+    @MainActor init(_ window: NSWindow) {
+        window.layoutIfNeeded()
+        guard let close = window.standardWindowButton(.closeButton),
+              let zoom = window.standardWindowButton(.zoomButton) else { self.init(); return }
+        let first = close.convert(close.bounds, to: nil)
+        let last = zoom.convert(zoom.bounds, to: nil)
+        let top = window.frame.height - first.midY
+        guard top > 0, last.maxX > 0 else { self.init(); return }
+        self.init(height: (top * 2).rounded(), leading: (last.maxX + 14).rounded())
+    }
+}
+
+private struct WindowChromeKey: EnvironmentKey {
+    static let defaultValue = WindowChrome(height: 40, leading: 86)
+}
+
+extension EnvironmentValues {
+    var windowChrome: WindowChrome {
+        get { self[WindowChromeKey.self] }
+        set { self[WindowChromeKey.self] = newValue }
+    }
+}
+
+/// Stand-in for the system window buttons in offscreen renders, at their compact title bar positions.
+struct WindowButtonsFixture: View {
+    var body: some View {
+        HStack(spacing: 9) {
+            ForEach([0xFF5F57, 0xFEBC2E, 0x28C840] as [UInt32], id: \.self) { hue in
+                Circle().fill(Palette.rgb(hue)).frame(width: 14, height: 14)
+            }
+        }
+        .padding(.leading, 12)
+        .accessibilityHidden(true)
     }
 }
 

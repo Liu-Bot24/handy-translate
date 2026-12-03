@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 enum UIRenders {
-    static func render(_ directory: URL) throws {
+    static func render(_ directory: URL) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var settings = Settings()
         settings.SaveHistory = false
@@ -121,6 +121,41 @@ enum UIRenders {
             try save(prefs(settings, 2, conflict: true), "settings-general-conflict", 860, 900)
         }
         print("通过：\(count) 张离屏窗口截图")
+        try await windows(directory, settings, source)
+    }
+
+    /// The real windows with the system title bar, to check the title row against the window buttons.
+    private static func windows(_ directory: URL, _ settings: Settings, _ source: String) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ht-render-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let desktop = DesktopApp(store: DataStore(directory: folder), integrate: false)
+        defer { desktop.finish() }
+        desktop.start()
+        try desktop.model.setSettings(settings)
+        desktop.model.source = source
+        desktop.showHistory()
+        desktop.showSettings()
+        try await Task.sleep(for: .milliseconds(400))
+        let names = ["随手译": "window-main", "设置 · 随手译": "window-settings", "历史与收藏 · 随手译": "window-history"]
+        var count = 0
+        for window in NSApp.windows where window.isVisible {
+            guard let name = names[window.title], let frame = window.contentView?.superview else { continue }
+            for dark in [false, true] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                try await Task.sleep(for: .milliseconds(150))
+                frame.layoutSubtreeIfNeeded()
+                frame.displayIfNeeded()
+                guard let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else {
+                    throw MessageError("无法渲染 " + name)
+                }
+                frame.cacheDisplay(in: frame.bounds, to: bitmap)
+                guard let png = bitmap.representation(using: .png, properties: [:]) else { throw MessageError("无法编码 " + name) }
+                try png.write(to: directory.appendingPathComponent(name + (dark ? "-dark" : "") + ".png"), options: .atomic)
+                count += 1
+            }
+        }
+        guard count == 6 else { throw MessageError("真实窗口截图只有 \(count) 张") }
+        print("通过：\(count) 张真实窗口截图")
     }
 
     private static func capture<V: View>(_ view: V, _ output: URL, _ width: Int, _ height: Int, _ dark: Bool) throws {

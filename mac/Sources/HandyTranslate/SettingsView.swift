@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var app: Workspace
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.windowChrome) private var chrome
     @ViewState var draft: Settings
     @ViewState var tab: Int
     @ViewState private var expanded: Set<String>
@@ -32,13 +33,23 @@ struct SettingsView: View {
     var body: some View {
         let p = Palette(scheme)
         VStack(spacing: 0) {
-            HeaderBar("设置", fixture: fixture) {}
             HStack(alignment: .top, spacing: 24) {
+                // Like System Settings: the window buttons sit over the sidebar.
                 VStack(spacing: 2) {
                     tabButton(0, "翻译服务", "character.bubble", p)
                     tabButton(1, "图片识别", "photo", p)
                     tabButton(2, "常规", "gearshape", p)
-                }.frame(width: 164).padding(.leading, 12).padding(.top, 7)
+                }
+                .frame(width: 164).padding(.horizontal, 12).padding(.top, chrome.height + 8)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(alignment: .top) {
+                    Color.clear.frame(height: chrome.height).background(WindowDragArea().allowsHitTesting(false))
+                }
+                .background(alignment: .topLeading) {
+                    if fixture { WindowButtonsFixture().frame(height: chrome.height) }
+                }
+                .background(p.sidebar)
+                .overlay(alignment: .trailing) { Rectangle().fill(p.stroke).frame(width: 1) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         switch tab {
@@ -50,7 +61,7 @@ struct SettingsView: View {
                     .frame(maxWidth: 760, alignment: .leading)
                     .padding(.trailing, 40).padding(.top, 4).padding(.bottom, 28)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                }.id(tab)
+                }.id(tab).padding(.top, chrome.height)
             }
             .frame(maxHeight: .infinity, alignment: .top)
             Divider().overlay(p.stroke)

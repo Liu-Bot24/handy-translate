@@ -15,7 +15,7 @@ struct HandyTranslate {
                     case "--self-test": try await Checks.selfTest()
                     case "--interaction-test": try await Checks.interactionTest()
                     case "--render-ui" where arguments.count == 2:
-                        try UIRenders.render(URL(fileURLWithPath: arguments[1], isDirectory: true))
+                        try await UIRenders.render(URL(fileURLWithPath: arguments[1], isDirectory: true))
                     case "--smoke": try await Checks.smoke()
                     default: throw MessageError("用法：HandyTranslate [--self-test | --interaction-test | --render-ui <目录> | --smoke]")
                     }
@@ -167,10 +167,15 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
         window.title = title
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        // An empty compact toolbar gives the native unified title bar, with the
+        // window buttons centered in a row tall enough for the app's own controls.
+        window.toolbar = NSToolbar(identifier: "HandyTranslate.TitleBar")
+        window.toolbarStyle = .unifiedCompact
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.contentMinSize = minimum
-        window.contentView = NSHostingView(rootView: root.ignoresSafeArea())
+        let chrome = WindowChrome(window)
+        window.contentView = NSHostingView(rootView: root.environment(\.windowChrome, chrome).ignoresSafeArea())
         window.center()
         return window
     }

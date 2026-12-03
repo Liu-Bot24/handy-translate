@@ -122,7 +122,42 @@ enum UIRenders {
             try save(prefs(settings, 2), "settings-general-tall", 860, 900)
         }
         print("通过：\(count) 张离屏窗口截图")
+        try menuBarIcon(directory)
         try await windows(directory, settings, source, long)
+    }
+
+    /// The menu bar icon beside a system symbol, as tinted on light and dark menu bars, at 1x and 2x.
+    private static func menuBarIcon(_ directory: URL) throws {
+        let icons = [MenuBarIcon.make(), NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)!,
+                     NSImage(systemSymbolName: "translate", accessibilityDescription: nil)!]
+        for scale in [1, 2] {
+            let width = 120, height = 48
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width * scale, pixelsHigh: height * scale,
+                                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw MessageError("无法渲染菜单栏图标") }
+            bitmap.size = NSSize(width: width, height: height)
+            guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw MessageError("无法渲染菜单栏图标") }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            for (row, dark) in [false, true].enumerated() {
+                let band = NSRect(x: 0, y: CGFloat(height - 24 * (row + 1)), width: CGFloat(width), height: 24)
+                (dark ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill()
+                band.fill()
+                for (index, icon) in icons.enumerated() {
+                    let tinted = NSImage(size: icon.size, flipped: false) { rect in
+                        icon.draw(in: rect)
+                        (dark ? NSColor.white : NSColor.black).setFill()
+                        rect.fill(using: .sourceAtop)
+                        return true
+                    }
+                    let origin = NSPoint(x: 10 + CGFloat(index) * 36 + (18 - icon.size.width) / 2, y: band.midY - icon.size.height / 2)
+                    tinted.draw(in: NSRect(origin: origin, size: icon.size))
+                }
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { throw MessageError("无法编码菜单栏图标") }
+            try png.write(to: directory.appendingPathComponent("menubar-icon@\(scale)x.png"), options: .atomic)
+        }
     }
 
     /// The real windows with the system title bar, to check the title row against the window buttons.

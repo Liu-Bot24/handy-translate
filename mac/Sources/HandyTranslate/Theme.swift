@@ -185,6 +185,30 @@ struct BrandMark: View {
     }
 }
 
+/// The app icon drawn for the menu bar: a rounded square with 译 cut out of it. A template image,
+/// so macOS tints it to match the menu bar like the system icons.
+enum MenuBarIcon {
+    static func make() -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let square = rect.insetBy(dx: 1.5, dy: 1.5)
+            context.addPath(CGPath(roundedRect: square, cornerWidth: 4, cornerHeight: 4, transform: nil))
+            context.setFillColor(NSColor.black.cgColor)
+            context.fillPath()
+            let text = NSAttributedString(string: "译", attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .bold)])
+            let line = CTLineCreateWithAttributedString(text)
+            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            context.setBlendMode(.destinationOut)
+            context.textPosition = CGPoint(x: square.midX - ink.midX, y: square.midY - ink.midY)
+            CTLineDraw(line, context)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "随手译"
+        return image
+    }
+}
+
 struct HeaderBar<Actions: View>: View {
     let title: String
     let actions: Actions

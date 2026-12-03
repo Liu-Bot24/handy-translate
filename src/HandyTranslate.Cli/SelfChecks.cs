@@ -41,7 +41,9 @@ internal static class SelfChecks
         Check(TranslationEngine.ResolveTarget("Meeting with 张三 tomorrow at the office", defaults) == "简体中文"
             && TranslationEngine.ResolveTarget("東京都は日本の首都である", defaults) == "简体中文", "English with a Chinese name, and Japanese, to Chinese");
         Check(TranslationEngine.ResolveTarget("卡尔・马克思与弗里德里希・恩格斯", defaults) == "English"
-            && TranslationEngine.ResolveTarget("カタカナ・テスト", defaults) == "简体中文", "katakana middle dot in Chinese names is not kana");
+            && TranslationEngine.ResolveTarget("カタカナ・テスト", defaults) == "简体中文"
+            && Speech.VoiceLanguage("卡尔・马克思") == "zh" && Speech.VoiceLanguage("カタカナ・テスト") == "ja",
+            "katakana middle dot in Chinese names is not kana, for target and voice");
 
         Check(OcrEngine.JoinCjk("译 取 是 一 款 ， 好\n用 的 工 具 。") == "译取是一款，好\n用的工具。"
             && OcrEngine.JoinCjk("これ は ペン") == "これはペン", "OCR spaces between CJK characters removed, line breaks kept");

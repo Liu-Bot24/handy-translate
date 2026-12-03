@@ -69,14 +69,18 @@ public static class Speech
     /// <summary>Picks an installed voice for the text's script; null keeps the system default.</summary>
     static VoiceInformation? PickVoice(string text)
     {
-        string language = Regex.IsMatch(text, @"[\p{IsHiragana}\p{IsKatakana}]") ? "ja"
-            : Regex.IsMatch(text, @"\p{IsHangulSyllables}") ? "ko"
-            : Regex.IsMatch(text, @"\p{IsCJKUnifiedIdeographs}") ? "zh"
-            : Regex.IsMatch(text, @"\p{IsCyrillic}") ? "ru" : "en";
+        string language = VoiceLanguage(text);
         bool Matches(VoiceInformation v) => v.Language.StartsWith(language, StringComparison.OrdinalIgnoreCase);
         var fallback = SpeechSynthesizer.DefaultVoice;
         return fallback != null && Matches(fallback) ? fallback : SpeechSynthesizer.AllVoices.FirstOrDefault(Matches);
     }
+
+    /// <summary>The language whose voice reads the text. U+30FB also separates names in Chinese, so it is not kana.</summary>
+    internal static string VoiceLanguage(string text) =>
+        Regex.IsMatch(text, @"[\p{IsHiragana}\p{IsKatakana}-[\u30FB]]") ? "ja"
+        : Regex.IsMatch(text, @"\p{IsHangulSyllables}") ? "ko"
+        : Regex.IsMatch(text, @"\p{IsCJKUnifiedIdeographs}") ? "zh"
+        : Regex.IsMatch(text, @"\p{IsCyrillic}") ? "ru" : "en";
 
     /// <summary>Locates the sample data and byte rate in a RIFF/WAVE buffer.</summary>
     internal static (int Offset, int Length, int ByteRate) ParseWav(byte[] wav)

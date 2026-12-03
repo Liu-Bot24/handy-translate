@@ -37,15 +37,15 @@
 
 | 操作 | Windows | macOS |
 | --- | --- | --- |
-| 划词翻译 | Alt+Q | ⌃Q |
-| 截图翻译 | Alt+W | ⌃W |
-| 输入翻译 | Alt+E | ⌃E |
-| 截图 OCR | Alt+R | ⌃R |
-| 剪贴板翻译 | Alt+C | ⌃C |
+| 划词翻译 | Alt+Q | ⌃⇧Q |
+| 截图翻译 | Alt+W | ⌃⇧W |
+| 输入翻译 | Alt+E | ⌃⇧E |
+| 截图 OCR | Alt+R | ⌃⇧R |
+| 剪贴板翻译 | Alt+C | ⌃⇧C |
 | 翻译输入内容 | Ctrl+Enter | ⌘↩ |
 | 取消 / 隐藏窗口 | Esc | Esc |
 
-前五个是全局快捷键，在任何程序里都能用，可以在「设置 → 常规 → 快捷键」修改：点击要改的快捷键，按下新的组合键（Windows 需包含 Ctrl、Alt 或 Win，macOS 需包含 ⌃、⌥ 或 ⌘）；按 Delete 关闭该快捷键，按 Esc 取消。全局快捷键会优先于其他程序的同名按键，例如 macOS 默认的 ⌃C 会取代终端里的中断键，有冲突时换一个组合键即可。Windows 版中，已被其他程序占用的快捷键会在设置里标出“被占用”。
+前五个是全局快捷键，在任何程序里都能用，可以在「设置 → 常规 → 快捷键」修改：点击要改的快捷键，按下新的组合键（Windows 需包含 Ctrl、Alt 或 Win，macOS 需包含 ⌃、⌥ 或 ⌘）；按 Delete 关闭该快捷键，按 Esc 取消。全局快捷键会优先于其他程序的同名按键，有冲突时换一个组合键即可。Windows 版中，已被其他程序占用的快捷键会在设置里标出“被占用”。
 
 ## 安装
 
@@ -58,7 +58,11 @@
 
 ### macOS
 
-需要 macOS 14 或更新版本、Apple Silicon。安装、授权（划词需要“辅助功能”，截图需要“屏幕与系统音频录制”）和从源码构建的说明见 [mac/README.md](mac/README.md)。
+1. 从 [Releases](https://github.com/Liu-Bot24/handy-translate/releases) 下载 `HandyTranslate-<版本>.dmg`，打开后将 `HandyTranslate.app` 拖入「应用程序」。
+2. 安装包未经 Apple 公证，首次打开被阻止时，在确认来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。
+3. 划词需要在「隐私与安全性 → 辅助功能」中启用随手译，框选截图需要启用「屏幕与系统音频录制」；剪贴板翻译和输入翻译不需要这些权限。
+
+系统要求：macOS 14 或更新版本，Apple Silicon。详细说明见 [mac/README.md](mac/README.md)。
 
 ## 设置
 

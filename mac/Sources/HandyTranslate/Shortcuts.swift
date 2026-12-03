@@ -80,11 +80,11 @@ struct KeyCombo: Equatable, Sendable {
 
 /// The five global shortcuts; an empty value turns one off.
 struct ShortcutSettings: Codable, Sendable, Equatable {
-    var Selection = "Ctrl+Q"
-    var Capture = "Ctrl+W"
-    var Input = "Ctrl+E"
-    var CaptureOcr = "Ctrl+R"
-    var Clipboard = "Ctrl+C"
+    var Selection = "Ctrl+Shift+Q"
+    var Capture = "Ctrl+Shift+W"
+    var Input = "Ctrl+Shift+E"
+    var CaptureOcr = "Ctrl+Shift+R"
+    var Clipboard = "Ctrl+Shift+C"
 
     init() {}
 
@@ -120,9 +120,9 @@ struct ShortcutSettings: Codable, Sendable, Equatable {
     }
 
     func combo(_ key: Shortcut) -> KeyCombo? { KeyCombo(self[key]) }
-    /// "⌃Q", or "" when the shortcut is off.
+    /// "⌃⇧Q", or "" when the shortcut is off.
     func label(_ key: Shortcut) -> String { combo(key)?.label ?? "" }
-    /// Tooltip suffix such as " (⌃C)".
+    /// Tooltip suffix such as " (⌃⇧C)".
     func hint(_ key: Shortcut) -> String { combo(key).map { " (\($0.label))" } ?? "" }
     /// How to translate a copied text, for messages when the selection cannot be read.
     var copyHint: String { combo(.clipboard).map { "复制后按 \($0.label) 翻译" } ?? "复制后点「剪贴板翻译」" }

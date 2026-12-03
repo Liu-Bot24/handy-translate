@@ -253,8 +253,8 @@ enum Checks {
         try report.check(["東京都です", "한국어", "中文", "Привет", "Hi"].map(Workspace.speechLanguage)
             == ["ja-JP", "ko-KR", "zh-CN", "ru-RU", "en-US"], "按原文或译文选择系统朗读语言")
         let defaults = ShortcutSettings()
-        try report.check(Shortcut.allCases.map { defaults.label($0) } == ["⌃Q", "⌃W", "⌃E", "⌃R", "⌃C"]
-                         && defaults.copyHint == "复制后按 ⌃C 翻译", "默认快捷键为 Control 加字母")
+        try report.check(Shortcut.allCases.map { defaults.label($0) } == ["⌃⇧Q", "⌃⇧W", "⌃⇧E", "⌃⇧R", "⌃⇧C"]
+                         && defaults.copyHint == "复制后按 ⌃⇧C 翻译", "默认快捷键为 Control+Shift 加字母")
         let comboText = KeyCombo("option+shift+f2")
         try report.check(comboText?.text == "Option+Shift+F2" && comboText?.label == "⌥⇧F2" && KeyCombo("Ctrl+Cmd+7")?.label == "⌃⌘7"
                          && KeyCombo("Ctrl+Space") == nil && KeyCombo("Ctrl+Ctrl+Q") == nil && KeyCombo("Q")?.hasCommandModifier == false,
@@ -264,16 +264,16 @@ enum Checks {
             change(&value)
             do { try value.validate(); return "" } catch { return error.localizedDescription }
         }
-        try report.check(shortcutError { $0.Capture = "Ctrl+Q" } == "划词翻译和截图翻译的快捷键相同"
+        try report.check(shortcutError { $0.Capture = "Ctrl+Shift+Q" } == "划词翻译和截图翻译的快捷键相同"
                          && shortcutError { $0.Input = "Shift+E" }.contains("需要包含")
                          && shortcutError { $0.Clipboard = "Ctrl+Hyper" } == "剪贴板翻译的快捷键无效"
                          && shortcutError { $0.Clipboard = ""; $0.Selection = "Option+Cmd+F12" }.isEmpty,
                          "快捷键重复、缺少修饰键和无效值被拒绝，可关闭单个快捷键")
         let oldFile = try JSONDecoder().decode(Settings.self, from: Data(#"{"PrimaryLanguage":"简体中文"}"#.utf8))
         let customFile = try JSONDecoder().decode(Settings.self, from: Data(#"{"Shortcuts":{"Clipboard":"","Selection":"Cmd+Shift+1"}}"#.utf8))
-        let duplicateFile = try? JSONDecoder().decode(Settings.self, from: Data(#"{"Shortcuts":{"Capture":"Ctrl+Q"}}"#.utf8))
+        let duplicateFile = try? JSONDecoder().decode(Settings.self, from: Data(#"{"Shortcuts":{"Capture":"Shift+Ctrl+Q"}}"#.utf8))
         try report.check(oldFile.Shortcuts == defaults && customFile.Shortcuts.combo(.clipboard) == nil
-                         && customFile.Shortcuts.label(.selection) == "⇧⌘1" && customFile.Shortcuts.Capture == "Ctrl+W"
+                         && customFile.Shortcuts.label(.selection) == "⇧⌘1" && customFile.Shortcuts.Capture == "Ctrl+Shift+W"
                          && customFile.Shortcuts.copyHint == "复制后点「剪贴板翻译」" && duplicateFile == nil,
                          "旧配置使用默认快捷键，自定义与关闭的快捷键可读回")
         let namespace = Keychain.namespace + ".self-test." + UUID().uuidString
@@ -423,7 +423,7 @@ enum Checks {
         try report.check(duplicate.conflicts == Set(Shortcut.allCases), "重复注册标为被占用")
         // Changing a shortcut in settings registers the new one at once.
         desktop.model.changeSettings { $0.Shortcuts.Selection = "Ctrl+Option+Shift+F9"; $0.Shortcuts.Clipboard = "" }
-        let probe = Hotkeys({ var value = ShortcutSettings(); value.Selection = "Ctrl+Option+Shift+F9"; value.Clipboard = "Ctrl+C"; return value }()) { _ in }
+        let probe = Hotkeys({ var value = ShortcutSettings(); value.Selection = "Ctrl+Option+Shift+F9"; value.Clipboard = "Ctrl+Shift+C"; return value }()) { _ in }
         let changed = probe.conflicts == [.selection, .capture, .input, .captureOCR] && desktop.model.conflicts.isEmpty
         probe.stop()
         desktop.model.changeSettings { $0.Shortcuts = ShortcutSettings() }

@@ -252,14 +252,19 @@ enum Checks {
         try report.check(MarkdownContent.plainText("**说明：**以下为示例。") == "说明：以下为示例。", "中文标点相邻的 Markdown 强调")
         try report.check(["東京都です", "한국어", "中文", "Привет", "Hi"].map(Workspace.speechLanguage)
             == ["ja-JP", "ko-KR", "zh-CN", "ru-RU", "en-US"], "按原文或译文选择系统朗读语言")
-        let namespace = Keychain.namespace + ".self-test." + UUID().uuidString
+        let keyDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("ht-secrets-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: keyDirectory) }
+        let secrets = Secrets(directory: keyDirectory)
         let sample = "synthetic-" + UUID().uuidString
-        let reference = try Keychain.save(sample, namespace: namespace)
-        defer { Keychain.remove(reference, namespace: namespace) }
-        let saved = try Keychain.read(reference, namespace: namespace)
-        try report.check(saved == sample && reference != sample, "钥匙串测试专用条目写入和读取")
-        let removed = Keychain.remove(reference, namespace: namespace)
-        try report.check(removed && (try? Keychain.read(reference, namespace: namespace)) == nil, "钥匙串测试专用条目删除")
+        let reference = try secrets.save(sample)
+        let saved = try secrets.read(reference)
+        let mode = (try? FileManager.default.attributesOfItem(atPath: secrets.url.path)[.posixPermissions] as? Int) ?? -1
+        try report.check(saved == sample && reference != sample && mode == 0o600, "API Key 写入仅本用户可读的文件并读回")
+        let removed = secrets.remove(reference)
+        try report.check(removed && (try? secrets.read(reference)) == nil, "API Key 删除")
+        try report.check(Secrets.shared.url.path.hasPrefix(FileManager.default.temporaryDirectory.path),
+                         "检查模式不碰用户的 API Key 文件")
+        try report.check((try? secrets.read("keychain:" + UUID().uuidString)) == nil, "旧版钥匙串引用提示重新填写，不读钥匙串")
         report.finish()
     }
 
@@ -706,9 +711,9 @@ enum Checks {
         try report.check(expectedFavSources.isSubset(of: survivingFavSources),
                          "证明 P-7 · 超过 300 条上限截断时全部已收藏记录 100% 保留")
 
-        // P-8: Keychain reference safety across service duplication & retryable failed cards
-        let keyRef = try Keychain.save("p8-secret-" + UUID().uuidString)
-        defer { Keychain.remove(keyRef) }
+        // P-8: API key reference safety across service duplication & retryable failed cards
+        let keyRef = try Secrets.save("p8-secret-" + UUID().uuidString)
+        defer { Secrets.remove(keyRef) }
         var s1 = Service(Name: "S1", Endpoint: endpoint, Model: "status429", ProtectedApiKey: keyRef)
         var s2 = s1
         s2.Id = Service().Id
@@ -719,17 +724,17 @@ enum Checks {
         let p8WS = Workspace(settings: p8Settings)
         p8Settings.Services = [s2]
         try p8WS.setSettings(p8Settings)
-        let aliveAfterOneRemoved = (try? Keychain.read(keyRef)) != nil
+        let aliveAfterOneRemoved = (try? Secrets.read(keyRef)) != nil
         p8WS.source = "Trigger retryable error"
         p8WS.translate()
         try await until { !p8WS.busy }
         p8Settings.Services = []
         try p8WS.setSettings(p8Settings)
-        let aliveWhileCardUndismissed = (try? Keychain.read(keyRef)) != nil
+        let aliveWhileCardUndismissed = (try? Secrets.read(keyRef)) != nil
         if let cardID = p8WS.cards.first?.id { p8WS.dismiss(cardID) }
-        let reapedAfterDismiss = (try? Keychain.read(keyRef)) == nil
+        let reapedAfterDismiss = (try? Secrets.read(keyRef)) == nil
         try report.check(aliveAfterOneRemoved && aliveWhileCardUndismissed && reapedAfterDismiss,
-                         "证明 P-8 · Keychain 引用在副本共享及失败卡片未关闭前不误删，关闭最后引用后立即清理")
+                         "证明 P-8 · API Key 引用在副本共享及失败卡片未关闭前不误删，关闭最后引用后立即清理")
 
         // P-9: OCR.joinCJK preserves newlines, Latin/Hangul word spaces, and is idempotent
         let cjkSamples = [
@@ -760,8 +765,8 @@ enum Checks {
 
         let c12Dir = FileManager.default.temporaryDirectory.appendingPathComponent("ht-inv-c12-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: c12Dir) }
-        let leakRef = try Keychain.save("c12-orphan-" + UUID().uuidString)
-        defer { Keychain.remove(leakRef) }
+        let leakRef = try Secrets.save("c12-orphan-" + UUID().uuidString)
+        defer { Secrets.remove(leakRef) }
         var c12Settings = Settings()
         c12Settings.SaveHistory = false
         c12Settings.Services = [Service(Name: "Slow", Endpoint: endpoint, Model: "cancel", ProtectedApiKey: leakRef)]
@@ -772,15 +777,15 @@ enum Checks {
         var cleaned = c12Settings
         cleaned.Services = [Service(Name: "Slow", Endpoint: endpoint, Model: "cancel", ProtectedApiKey: "")]
         try c12WS.setSettings(cleaned)
-        let keptWhileBusy = c12WS.busy && (try? Keychain.read(leakRef)) != nil
+        let keptWhileBusy = c12WS.busy && (try? Secrets.read(leakRef)) != nil
         c12WS.releaseUnusedKeys()
-        let releasedOnQuit = (try? Keychain.read(leakRef)) == nil
+        let releasedOnQuit = (try? Secrets.read(leakRef)) == nil
         c12WS.cancelOrHide()
         try await until { !c12WS.busy }
-        try report.check(keptWhileBusy && releasedOnQuit, "忙碌时换掉的钥匙串条目在退出时清理")
+        try report.check(keptWhileBusy && releasedOnQuit, "忙碌时换掉的 API Key 在退出时清理")
 
-        let doneRef = try Keychain.save("done-" + UUID().uuidString)
-        defer { Keychain.remove(doneRef) }
+        let doneRef = try Secrets.save("done-" + UUID().uuidString)
+        defer { Secrets.remove(doneRef) }
         var doneSettings = Settings()
         doneSettings.SaveHistory = false
         doneSettings.Services = [Service(Name: "Done", Endpoint: endpoint, Model: "plain", ProtectedApiKey: doneRef)]
@@ -791,7 +796,7 @@ enum Checks {
         let finished = doneWS.cards.first?.result.Error == nil
         doneSettings.Services[0].ProtectedApiKey = ""
         try doneWS.setSettings(doneSettings)
-        try report.check(finished && (try? Keychain.read(doneRef)) == nil, "成功卡片不再占用已清除的钥匙串条目")
+        try report.check(finished && (try? Secrets.read(doneRef)) == nil, "成功卡片不再占用已清除的 API Key")
 
         try report.check(!sseCarriesText(Data(#"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#.utf8))
                          && sseCarriesText(Data(#"data: {"choices":[{"delta":{"content" : "你"}}]}"#.utf8))

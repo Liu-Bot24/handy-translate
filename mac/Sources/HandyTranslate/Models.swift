@@ -1,6 +1,6 @@
 import Foundation
-import Security
 import LocalAuthentication
+import Security
 
 struct MessageError: LocalizedError {
     let message: String
@@ -200,46 +200,88 @@ struct DataStore {
     }
 }
 
-enum Keychain {
-    static let namespace = "com.liu-bot24.HandyTranslate"
-    private static let prefix = "keychain:"
+/// API keys are kept in a file only this user can read, the same protection as the Windows
+/// version's per-user DPAPI. The login keychain is not used: a rebuilt app without an Apple team ID
+/// cannot read its own earlier item without a system password prompt.
+final class Secrets: @unchecked Sendable {
+    /// Check modes keep their keys in a throwaway directory, never in the user's file.
+    static let shared = Secrets(directory: CommandLine.arguments.count > 1
+        ? FileManager.default.temporaryDirectory.appendingPathComponent("ht-keys-" + UUID().uuidString, isDirectory: true)
+        : DataStore.standard.directory)
+    private static let prefix = "file:"
+    private static let legacyPrefix = "keychain:"
+    let url: URL
+    private let lock = NSLock()
 
-    static func save(_ secret: String, namespace: String = namespace) throws -> String {
+    init(directory: URL) { url = directory.appendingPathComponent("keys.json") }
+
+    static func save(_ secret: String) throws -> String { try shared.save(secret) }
+    static func read(_ reference: String) throws -> String { try shared.read(reference) }
+    @discardableResult static func remove(_ reference: String) -> Bool { shared.remove(reference) }
+
+    func save(_ secret: String) throws -> String {
         guard !secret.trimmed.isEmpty else { return "" }
         let account = UUID().uuidString
-        var query = attributes(account, namespace)
-        query[kSecValueData as String] = Data(secret.trimmed.utf8)
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else { throw MessageError("API Key 无法保存到钥匙串（\(status)）") }
-        return prefix + account
+        try lock.withLock {
+            var keys = try load()
+            keys[account] = secret.trimmed
+            try store(keys)
+        }
+        return Self.prefix + account
     }
 
-    static func read(_ reference: String, namespace: String = namespace) throws -> String {
+    func read(_ reference: String) throws -> String {
         guard !reference.isEmpty else { return "" }
-        guard reference.hasPrefix(prefix) else { throw MessageError("API Key 无法解密，请重新填写") }
-        var query = attributes(String(reference.dropFirst(prefix.count)), namespace)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
-            throw MessageError("API Key 无法解密，请重新填写")
+        guard reference.hasPrefix(Self.prefix),
+              let key = lock.withLock({ try? load()[String(reference.dropFirst(Self.prefix.count))] }) else {
+            throw MessageError("API Key 无法读取，请重新填写")
         }
         return key
     }
 
     @discardableResult
-    static func remove(_ reference: String, namespace: String = namespace) -> Bool {
-        guard reference.hasPrefix(prefix) else { return true }
-        let status = SecItemDelete(attributes(String(reference.dropFirst(prefix.count)), namespace) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+    func remove(_ reference: String) -> Bool {
+        if reference.hasPrefix(Self.legacyPrefix) {
+            // Keys saved by earlier builds: deleting needs no permission, reading would prompt.
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                        kSecAttrService as String: "com.liu-bot24.HandyTranslate",
+                                        kSecAttrAccount as String: String(reference.dropFirst(Self.legacyPrefix.count)),
+                                        kSecUseAuthenticationContext as String: context]
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        guard reference.hasPrefix(Self.prefix) else { return true }
+        return lock.withLock {
+            guard var keys = try? load() else { return false }
+            guard keys.removeValue(forKey: String(reference.dropFirst(Self.prefix.count))) != nil else { return true }
+            return (try? store(keys)) != nil
+        }
     }
 
-    private static func attributes(_ account: String, _ namespace: String) -> [String: Any] {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        return [kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: namespace, kSecAttrAccount as String: account,
-                kSecUseAuthenticationContext as String: context]
+    private func load() throws -> [String: String] {
+        let data: Data
+        do { data = try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [:] }
+        return try JSONDecoder().decode([String: String].self, from: data)
+    }
+
+    private func store(_ keys: [String: String]) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let temporary = directory.appendingPathComponent(".keys-\(UUID().uuidString).tmp")
+        // Created readable by this user only, then moved over the old file in one step.
+        guard FileManager.default.createFile(atPath: temporary.path, contents: try encoder.encode(keys),
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw MessageError("API Key 无法保存")
+        }
+        guard rename(temporary.path, url.path) == 0 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw MessageError("API Key 无法保存")
+        }
     }
 }

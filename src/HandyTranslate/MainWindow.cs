@@ -336,7 +336,7 @@ public sealed class MainWindow : ShellWindow
 
     bool CanRunIdleCleanup() =>
         idleCleanupNeeded && !quitting && !IsVisible && !busy && warmup == null &&
-        speechCancel == null && pendingSpeech == 0 && !trayMenuVisible &&
+        speechCancel == null && pendingSpeech == 0 && !trayMenuVisible && openHistory == null &&
         !OwnedWindows.OfType<Window>().Any(window => window.IsVisible);
 
     void ScheduleIdleCleanup()
@@ -830,20 +830,35 @@ public sealed class MainWindow : ShellWindow
             }
         } finally { if (!IsVisible) ScheduleIdleCleanup(); }
     }
-    /// <summary>History can be browsed while a task runs; only reusing a source waits for the task to finish.</summary>
+    /// <summary>
+    /// History is an ordinary window beside the main one, not a dialog: both stay usable, so a new translation can be
+    /// compared with earlier ones. Only reusing a source waits for a running task to finish. A second request
+    /// brings the open window forward.
+    /// </summary>
     void ShowHistory()
     {
         NoteActivity();
+        if (openHistory is { } open) {
+            if (open.WindowState == WindowState.Minimized) open.WindowState = WindowState.Normal;
+            open.Activate();
+            return;
+        }
         try {
             var window = new HistoryWindow(text => { if (!busy) { SetSource(text); ShowApp(); } }, settings.MarkdownResults, SetResultMarkdown,
-                settings.HistoryView, view => { settings.HistoryView = view; Persist(); }) { Owner = this };
+                settings.HistoryView, view => { settings.HistoryView = view; Persist(); });
+            // Not owned, so whichever window was clicked last comes to the front.
+            if (IsVisible && WindowState == WindowState.Normal) {
+                window.WindowStartupLocation = WindowStartupLocation.Manual;
+                window.Left = Left + (ActualWidth - window.Width) / 2;
+                window.Top = Top + Math.Max(0, (ActualHeight - window.Height) / 2);
+            } else window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
             window.SetReuseAvailable(!busy);
-            openHistory = window;
-            try { window.ShowDialog(); }
-            finally {
+            window.Closed += (_, _) => {
                 openHistory = null;
                 if (!IsVisible) ScheduleIdleCleanup();
-            }
-        } catch (Exception ex) { SetStatus("读取历史失败：" + ex.Message); }
+            };
+            openHistory = window;
+            window.Show();
+        } catch (Exception ex) { openHistory = null; SetStatus("读取历史失败：" + ex.Message); }
     }
 }

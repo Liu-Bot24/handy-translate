@@ -18,6 +18,7 @@ internal static class InteractionChecks
     static T Field<T>(object obj, string name) => (T)obj.GetType().GetField(name, Private)!.GetValue(obj)!;
     static void Call(object obj, string name, params object[] args) => obj.GetType().GetMethod(name, Private)!.Invoke(obj, args);
     static void Check(bool condition, string label) { if (!condition) throw new Exception(label); Console.WriteLine("PASS " + label); }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hWnd);
     static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     /// <summary>The source text of a translation request: the user turn after its target instruction.</summary>
     static string Source(JsonElement request)
@@ -328,32 +329,34 @@ internal static class InteractionChecks
             window.SetVerificationContent("running", new List<TranslationResult>(), "", busyState: true);
             var cancel = Field<Button>(window, "cancel");
             Check(cancel.Visibility == Visibility.Visible && !cancel.IsEnabled, "busy phases without a token disable cancellation");
-            var inspected = new TaskCompletionSource();
-            // Runs inside the history dialog's message loop.
-            _ = window.Dispatcher.BeginInvoke(() => {
-                var history = Application.Current.Windows.OfType<HistoryWindow>().Single();
-                try {
-                    var reuse = Find<Button>(history).Single(b => b.Content is StackPanel p && p.Children.OfType<TextBlock>().Any(t => t.Text == "使用原文"));
-                    var list = Field<ListBox>(history, "list");
-                    Check(history.IsVisible && list.Items.Count == 1 && !reuse.IsEnabled, "history opens while a task runs, with reuse waiting for it");
-                    HistoryStore.Add(new HistoryEntry { Source = "finished source", Target = "English", Results = new() { new("A", "finished translation") } });
-                    Check(list.Items.Count == 2, "a translation finished while history is open appears in the list");
-                    window.GetType().GetMethod("SetBusy", Private)!.Invoke(window, new object[] { false });
-                    Check(reuse.IsEnabled, "reuse becomes available when the task ends");
-                    history.Clear(count => {
-                        if (count != 1) throw new Exception("Wrong count in the confirmation");
-                        HistoryStore.Add(new HistoryEntry { Source = "arrived during confirmation" });
-                        return true;
-                    });
-                    Check(HistoryStore.Load().Count == 3, "a stale clear confirmation cannot delete an unconfirmed arrival");
-                    history.Clear(count => count == 2);
-                    Check(HistoryStore.Load() is [{ Favorite: true }], "fresh confirmation clears just the shown nonfavorites");
-                    inspected.SetResult();
-                } catch (Exception ex) { inspected.SetException(ex); }
-                finally { history.Close(); }
-            }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            // History is an ordinary window: ShowHistory returns at once and the main window keeps working.
             Call(window, "ShowHistory");
-            await inspected.Task;
+            var history = Application.Current.Windows.OfType<HistoryWindow>().Single();
+            try {
+                var reuse = Find<Button>(history).Single(b => b.Content is StackPanel p && p.Children.OfType<TextBlock>().Any(t => t.Text == "使用原文"));
+                var list = Field<ListBox>(history, "list");
+                Check(history.IsVisible && history.Owner == null && list.Items.Count == 1 && !reuse.IsEnabled, "history opens while a task runs, with reuse waiting for it");
+                var main = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                Check(IsWindowEnabled(main) && window.IsEnabled, "the main window stays usable while history is open");
+                Call(window, "ShowHistory");
+                Check(Application.Current.Windows.OfType<HistoryWindow>().Count() == 1, "asking for history again brings the open window forward");
+                HistoryStore.Add(new HistoryEntry { Source = "finished source", Target = "English", Results = new() { new("A", "finished translation") } });
+                Check(list.Items.Count == 2, "a translation finished while history is open appears in the list");
+                window.GetType().GetMethod("SetBusy", Private)!.Invoke(window, new object[] { false });
+                Check(reuse.IsEnabled, "reuse becomes available when the task ends");
+                var input = Field<TextBox>(window, "input");
+                input.Text = "typed while history is open";
+                Check(input.Text == "typed while history is open" && !input.IsReadOnly && input.IsEnabled, "the source can be edited while history is open");
+                history.Clear(count => {
+                    if (count != 1) throw new Exception("Wrong count in the confirmation");
+                    HistoryStore.Add(new HistoryEntry { Source = "arrived during confirmation" });
+                    return true;
+                });
+                Check(HistoryStore.Load().Count == 3, "a stale clear confirmation cannot delete an unconfirmed arrival");
+                history.Clear(count => count == 2);
+                Check(HistoryStore.Load() is [{ Favorite: true }], "fresh confirmation clears just the shown nonfavorites");
+            } finally { history.Close(); }
+            Check(Field<HistoryWindow?>(window, "openHistory") == null, "closing history forgets the window");
             Check(Field<TextBlock>(window, "status").Text == "", "opening history while busy shows no wait message");
 
             window.SetVerificationContent("running", new List<TranslationResult>(), "正在翻译…", busyState: true);

@@ -192,7 +192,7 @@ enum Checks {
         }
         let modelsURL = try ChatAPI.modelsEndpoint("https://example.com/V1/chat/completions/")
         try report.check(modelsURL.path == "/V1/models" && (try? ChatAPI.modelsEndpoint("https://example.com/x")) == nil, "模型列表地址")
-        for bad in [#"{"Services":null}"#, #"{"Ocr":null}"#, #"{"Services":[{"SystemPrompt":null}]}"#, #"{"HistoryView":"all"}"#] {
+        for bad in [#"{"Services":null}"#, #"{"Ocr":null}"#, #"{"Services":[{"Model":null}]}"#, #"{"HistoryView":"all"}"#] {
             try report.check((try? JSONDecoder().decode(Settings.self, from: Data(bad.utf8))) == nil, "拒绝损坏的配置")
         }
         try report.check(OCR.joinCJK("字　 字\t字\n这 是 一 款 ， 好") == "字字字\n这是一款，好"
@@ -313,6 +313,12 @@ enum Checks {
         let sent = (loop.requests.first { $0.model == "split" }?.object["messages"] as? [[String: Any]])?.last?["content"] as? String
         try report.check(sent == "请将以下文本翻译为简体中文，直接输出翻译结果，不要进行任何解释。\n\nExample source",
                          "原文前附目标语言指令（\(sent ?? "无请求")）")
+        let system = (loop.requests.first { $0.model == "split" }?.object["messages"] as? [[String: Any]])?.first?["content"] as? String
+        try report.check(system == Service.systemPrompt && !Service.systemPrompt.contains("{target}"), "所有服务使用固定系统提示词，不含目标语言")
+        let legacy = Data(#"{"Services":[{"Id":"a1","Name":"旧服务","Enabled":true,"Endpoint":"https://api.example.com/v1/chat/completions","Model":"m","ProtectedApiKey":"","SystemPrompt":"自定义 {target}"}]}"#.utf8)
+        let decoded = try JSONDecoder().decode(Settings.self, from: legacy)
+        let reencoded = String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self)
+        try report.check(decoded.Services.first?.Name == "旧服务" && !reencoded.contains("SystemPrompt"), "旧版每服务提示词可读入，保存时去掉")
         try report.check(model.cards.count == 2 && model.cards.contains { $0.result.timing?.contains("首字") == true }
                          && model.status == "1 个服务失败",
                          "正式流式卡片与独立失败卡片（\(model.status)，\(model.cards.map { $0.result.Error ?? $0.result.timing ?? $0.result.Text })，收到 \(loop.requests.count) 个请求）")

@@ -378,7 +378,7 @@ internal static class InteractionChecks
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
         string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";
-        var original = new TranslationService { Name = "接口甲", Endpoint = endpoint, Model = "model-a", ProtectedApiKey = Secrets.Protect("test-only-key"), SystemPrompt = "custom {target}" };
+        var original = new TranslationService { Name = "接口甲", Endpoint = endpoint, Model = "model-a", ProtectedApiKey = Secrets.Protect("test-only-key") };
         var preferences = new SettingsWindow(new AppSettings { Services = new() { original } });
         var draft = Field<AppSettings>(preferences, "draft");
         var panels = Field<StackPanel>(preferences, "servicePanels");
@@ -389,7 +389,7 @@ internal static class InteractionChecks
         var copy = draft.Services[^1];
         var copyPanel = (Expander)panels.Children[1];
         Check(panels.Children.Count == 2 && draft.Services.Count == 2 && copy.Name == "接口甲 副本" && copy.Endpoint == endpoint && copy.Model == "model-a"
-            && copy.SystemPrompt == "custom {target}" && Secrets.Unprotect(copy.ProtectedApiKey) == "test-only-key" && copy.Id != original.Id, "copying a service keeps its endpoint, key, model and prompt");
+            && Secrets.Unprotect(copy.ProtectedApiKey) == "test-only-key" && copy.Id != original.Id, "copying a service keeps its endpoint, key and model");
         Check(copyPanel.IsExpanded && Find<PasswordBox>(copyPanel).Single().Password == "test-only-key", "the copy opens below the original with the key filled in");
 
         var listing = LoopbackChat.RespondGetAsync(listener, "{\"data\":[{\"id\":\"model-b\"},{\"id\":\"model-a\"}]}");

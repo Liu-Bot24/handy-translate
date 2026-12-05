@@ -129,14 +129,17 @@ internal static class RegressionProperties
             (Path.Combine(root.ToUpperInvariant(), "old", "tools", "python.exe"), true),
             (Path.Combine(root, "..", "custom", "python.exe"), false),
             (Path.Combine(root + "-other", "python.exe"), false), ("", false) })
-        foreach (var prompt in new[] { TranslationService.PreviousDefaultPrompt, TranslationService.DefaultPrompt, "", "自定义提示" }) {
+        foreach (var prompt in new[] { null, "", "自定义提示 {target}" }) {
             var settings = new AppSettings { Ocr = new() { LocalPythonPath = path } };
-            settings.Services[0].SystemPrompt = prompt;
-            SettingsStore.Save(settings);
+            // Settings saved by 1.2.0 and earlier carry a SystemPrompt per service; it is ignored and dropped on save.
+            var node = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(settings, SettingsStore.Json))!;
+            if (prompt != null) node["Services"]![0]!["SystemPrompt"] = prompt;
+            File.WriteAllText(SettingsStore.FilePath, node.ToJsonString());
             var loaded = SettingsStore.Load();
-            Expect(loaded.Ocr.LocalPythonPath == (migrated ? "" : path) &&
-                loaded.Services[0].SystemPrompt == (prompt == TranslationService.PreviousDefaultPrompt ? TranslationService.DefaultPrompt : prompt),
+            Expect(loaded.Ocr.LocalPythonPath == (migrated ? "" : path) && loaded.Services[0].Name == settings.Services[0].Name,
                 $"settings migration {path}");
+            SettingsStore.Save(loaded);
+            Expect(!File.ReadAllText(SettingsStore.FilePath).Contains("SystemPrompt"), "the old per-service prompt is dropped on save");
             var previous = File.ReadAllBytes(SettingsStore.FilePath);
             loaded.HistoryView = "unsupported";
             try { SettingsStore.Save(loaded); throw new Exception("invalid setting accepted"); }

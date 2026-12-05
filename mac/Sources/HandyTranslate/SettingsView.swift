@@ -170,17 +170,6 @@ struct SettingsView: View {
                     ModelField(chat: app.chat, model: service.Model, endpoint: service.Endpoint,
                                reference: value.ProtectedApiKey, edit: edits[id], hint: "例如 example-model")
                     secret(id, reference: value.ProtectedApiKey, p)
-                    label("系统提示词", p) {
-                        if fixture {
-                            Text(value.SystemPrompt).font(.ht(13)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                                .padding(12).frame(height: 92).modifier(FieldBorder(p: p))
-                        } else {
-                            TextEditor(text: service.SystemPrompt).font(.ht(13)).scrollContentBackground(.hidden)
-                                .background(SlimScrollBars())
-                                .padding(7).frame(height: 92).modifier(FieldBorder(p: p))
-                        }
-                    }
-                    note("{target} 代表目标语言", p)
                     HStack(spacing: 8) {
                         TextButton(title: "复制服务", icon: "doc.on.doc") { duplicate(value) }
                         TextButton(title: "删除服务", icon: "trash", kind: .danger) {

@@ -164,8 +164,6 @@ public sealed class SettingsWindow : ShellWindow
         PasswordBox? key = null;
         var model = ModelField(panel, service.Model, "例如 example-model", endpoint, () => ProtectedSecret(key!));
         key = SecretField(panel, service.ProtectedApiKey);
-        var prompt = Field(panel, "系统提示词", service.SystemPrompt, true);
-        panel.Children.Add(Note("{target} 代表目标语言"));
 
         // Header: colored initial, name with model subtitle, enabled pill.
         var header = new DockPanel();
@@ -198,7 +196,7 @@ public sealed class SettingsWindow : ShellWindow
         var expander = new Expander { Header = header, Content = panel, IsExpanded = expand || draft.Services.Count <= 1, Margin = new Thickness(0, 0, 0, 12) };
         Action commit = () => {
             service.Name = name.Text.Trim(); service.Enabled = enabled.IsChecked == true;
-            service.Endpoint = endpoint.Text.Trim(); service.Model = model.Text.Trim(); service.SystemPrompt = prompt.Text;
+            service.Endpoint = endpoint.Text.Trim(); service.Model = model.Text.Trim();
             service.ProtectedApiKey = ProtectedSecret(key!);
             if (service.Enabled) {
                 if (string.IsNullOrWhiteSpace(service.Name) || string.IsNullOrWhiteSpace(service.Model)) throw new InvalidOperationException("请填写服务名称和模型");
@@ -211,7 +209,7 @@ public sealed class SettingsWindow : ShellWindow
         actions.Children.Add(Theme.TextButton("复制服务", (_, _) => {
             var copy = new TranslationService {
                 Name = (string.IsNullOrWhiteSpace(name.Text) ? "新服务" : name.Text.Trim()) + " 副本", Enabled = enabled.IsChecked == true,
-                Endpoint = endpoint.Text.Trim(), Model = model.Text.Trim(), SystemPrompt = prompt.Text, ProtectedApiKey = ProtectedSecret(key!)
+                Endpoint = endpoint.Text.Trim(), Model = model.Text.Trim(), ProtectedApiKey = ProtectedSecret(key!)
             };
             int at = draft.Services.IndexOf(service) + 1;
             draft.Services.Insert(at, copy);

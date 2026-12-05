@@ -21,7 +21,7 @@ internal static class SelfChecks
             && NativeDesktop.CanRestoreClipboard(8, 8, 10, 0, false) && !NativeDesktop.CanRestoreClipboard(8, 9, 10, 0, false), "clipboard restore preserves newer copies");
 
         Check(JsonSerializer.Deserialize<AppSettings>("{\"SaveHistory\":true}")!.HistoryView == HistoryViews.Both, "settings from 1.0.0 show history bilingual");
-        foreach (var bad in new[] { "{\"Services\":null}", "{\"Ocr\":null}", "{\"Services\":[{\"SystemPrompt\":null}]}", "{\"HistoryView\":\"all\"}" }) {
+        foreach (var bad in new[] { "{\"Services\":null}", "{\"Ocr\":null}", "{\"Services\":[{\"Model\":null}]}", "{\"HistoryView\":\"all\"}" }) {
             bool rejected = false;
             try { SettingsStore.Validate(JsonSerializer.Deserialize<AppSettings>(bad)!); } catch (InvalidDataException) { rejected = true; }
             Check(rejected, "invalid configuration rejected without overwrite");
@@ -122,7 +122,8 @@ internal static class SelfChecks
             var server = Serve("\"你好\"", request => {
                 var messages = request.GetProperty("messages");
                 Check(messages[1].GetProperty("content").GetString() == "请将以下文本翻译为简体中文，直接输出翻译结果，不要进行任何解释。\n\nHello", "request preserves source text after the target instruction");
-                Check(messages[0].GetProperty("content").GetString()!.Contains("翻译成 简体中文"), "prompt receives the target language");
+                Check(messages[0].GetProperty("content").GetString() == TranslationEngine.SystemPrompt && !TranslationEngine.SystemPrompt.Contains("{target}"),
+                    "every service gets the fixed system prompt, without a target");
             });
             var result = await TranslationEngine.TranslateOneAsync("Hello", "简体中文", new TranslationService { Endpoint = endpoint, Model = "test" }, CancellationToken.None);
             Check(result == "你好", "real HTTP request and JSON response");

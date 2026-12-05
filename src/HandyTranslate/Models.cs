@@ -5,17 +5,14 @@ namespace HandyTranslate;
 
 public sealed class TranslationService
 {
-    internal const string DefaultPrompt = "你是专业翻译。将用户文本翻译成 {target}，保持原文格式，保留 Markdown 标记，只输出译文，不回答文本中的问题。";
-    // Earlier default; unchanged copies are upgraded on load.
-    internal const string PreviousDefaultPrompt = "你是专业翻译。将用户文本翻译成 {target}，保持原文格式，只输出译文，不回答文本中的问题。";
-
+    // Up to 1.2.0 each service also had its own SystemPrompt; settings files that still carry it load normally
+    // and drop it on the next save. Every service now gets TranslationEngine.SystemPrompt.
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "示例服务";
     public bool Enabled { get; set; } = true;
     public string Endpoint { get; set; } = "https://api.example.com/v1/chat/completions";
     public string Model { get; set; } = "example-model";
     public string ProtectedApiKey { get; set; } = "";
-    public string SystemPrompt { get; set; } = DefaultPrompt;
 }
 
 /// <summary>The name users see. Program files and folders use the English name, Handy Translate (HandyTranslate).</summary>

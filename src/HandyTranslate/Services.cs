@@ -445,12 +445,18 @@ public static class TranslationEngine
     internal static async Task<string> TranslateOneAsync(string text, string target, TranslationService service, CancellationToken token) =>
         (await TranslateOneAsync(text, target, service, token, true, null)).Text;
 
+    // Small models such as Index-Translate-2B can lose the system prompt's target on long text and drift into
+    // Traditional Chinese or Japanese; repeating the target in the user turn, worded as Index-Translate's own client
+    // does, keeps them on it. The system prompt (which users may customize) is still sent unchanged.
+    internal const string UserInstruction = "请将以下文本翻译为{target}，直接输出翻译结果，不要进行任何解释。";
+    internal static string UserMessage(string text, string target) => UserInstruction.Replace("{target}", target, StringComparison.Ordinal) + "\n\n" + text;
+
     /// <summary>Asks one service; streams when <paramref name="stream"/> is set and the service allows it.</summary>
     internal static async Task<(string Text, bool Streamed)> TranslateOneAsync(string text, string target, TranslationService service, CancellationToken token, bool stream, Action<string>? onText)
     {
         if (string.IsNullOrWhiteSpace(service.Model)) throw new ArgumentException("未设置模型");
         var prompt = service.SystemPrompt.Replace("{target}", target, StringComparison.Ordinal);
-        var body = new { model = service.Model, messages = new[] { new { role = "system", content = prompt }, new { role = "user", content = text } } };
+        var body = new { model = service.Model, messages = new[] { new { role = "system", content = prompt }, new { role = "user", content = UserMessage(text, target) } } };
         var (result, streamed) = await ChatApi.AskAsync(service.Endpoint, service.ProtectedApiKey, body, stream, onText, token);
         return string.IsNullOrWhiteSpace(result) ? throw new InvalidOperationException("未返回译文") : (result, streamed);
     }

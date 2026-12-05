@@ -121,7 +121,7 @@ internal static class SelfChecks
         try {
             var server = Serve("\"你好\"", request => {
                 var messages = request.GetProperty("messages");
-                Check(messages[1].GetProperty("content").GetString() == "Hello", "request preserves source text");
+                Check(messages[1].GetProperty("content").GetString() == "请将以下文本翻译为简体中文，直接输出翻译结果，不要进行任何解释。\n\nHello", "request preserves source text after the target instruction");
                 Check(messages[0].GetProperty("content").GetString()!.Contains("翻译成 简体中文"), "prompt receives the target language");
             });
             var result = await TranslationEngine.TranslateOneAsync("Hello", "简体中文", new TranslationService { Endpoint = endpoint, Model = "test" }, CancellationToken.None);

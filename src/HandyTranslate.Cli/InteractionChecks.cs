@@ -19,6 +19,13 @@ internal static class InteractionChecks
     static void Call(object obj, string name, params object[] args) => obj.GetType().GetMethod(name, Private)!.Invoke(obj, args);
     static void Check(bool condition, string label) { if (!condition) throw new Exception(label); Console.WriteLine("PASS " + label); }
     static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    /// <summary>The source text of a translation request: the user turn after its target instruction.</summary>
+    static string Source(JsonElement request)
+    {
+        string content = request.GetProperty("messages")[1].GetProperty("content").GetString()!;
+        int split = content.IndexOf("\n\n", StringComparison.Ordinal);
+        return content.StartsWith("请将以下文本翻译为", StringComparison.Ordinal) && split >= 0 ? content[(split + 2)..] : "(no target instruction) " + content;
+    }
     static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
     {
         if (root is T match) yield return match;
@@ -112,7 +119,7 @@ internal static class InteractionChecks
             var retry = LoopbackChat.RespondWithAsync(listener, r => Answer(r, false));
             Press(Find<TextBlock>(failed!).First(t => t.Text.Contains("504")));
             var request = await retry; await Until(() => !Field<bool>(window, "busy"));
-            Check(request.GetProperty("model").GetString() == "fail" && request.GetProperty("messages")[1].GetProperty("content").GetString() == "Retry me",
+            Check(request.GetProperty("model").GetString() == "fail" && Source(request) == "Retry me",
                 "clicking the failed card asks only that service again, with the same text");
             Check(FailedCard() == null && cards.Children.Count == 2 && Find<TextBox>(cards.Children[position]).Any(t => t.Text == "乙译文") && status.Text == "",
                 "the answer replaces the failure in the same place");
@@ -440,7 +447,7 @@ internal static class InteractionChecks
         Check(Prompt(await recognition).Contains("不要翻译"), "with direct translation off the image is first transcribed");
         var textRequest = await LoopbackChat.RespondAsync(listener, Answer);
         await Until(() => !Field<bool>(window, "busy"));
-        Check(textRequest.GetProperty("messages")[1].GetProperty("content").GetString() == "Recognized source"
+        Check(Source(textRequest) == "Recognized source"
             && Find<TextBox>(cards).Any(t => t.Text == "文本服务译文"), "then the recognized text is translated by the text services");
         window.Close();
     }
@@ -555,8 +562,7 @@ internal static class InteractionChecks
         IDataObject clipboard = new DataObject(DataFormats.UnicodeText, "Clipboard translation fixture");
         window.ReadClipboard = () => clipboard;
 
-        async Task<string> Respond() => (await LoopbackChat.RespondAsync(listener, "\"本地测试译文\""))
-            .GetProperty("messages")[1].GetProperty("content").GetString()!;
+        async Task<string> Respond() => Source(await LoopbackChat.RespondAsync(listener, "\"本地测试译文\""));
         var request = Respond(); Click(clipboardButton);
         Check(!clear.IsEnabled, "clear disabled while translation is pending");
         Call(window, "ClearPanel");

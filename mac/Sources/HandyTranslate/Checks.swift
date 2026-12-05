@@ -310,6 +310,9 @@ enum Checks {
             try report.check(model.status == "请等待当前任务完成" && model.busy, "忙碌时工具栏操作给出等待提示")
         }
         try await until { !model.busy }
+        let sent = (loop.requests.first { $0.model == "split" }?.object["messages"] as? [[String: Any]])?.last?["content"] as? String
+        try report.check(sent == "请将以下文本翻译为简体中文，直接输出翻译结果，不要进行任何解释。\n\nExample source",
+                         "原文前附目标语言指令（\(sent ?? "无请求")）")
         try report.check(model.cards.count == 2 && model.cards.contains { $0.result.timing?.contains("首字") == true }
                          && model.status == "1 个服务失败",
                          "正式流式卡片与独立失败卡片（\(model.status)，\(model.cards.map { $0.result.Error ?? $0.result.timing ?? $0.result.Text })，收到 \(loop.requests.count) 个请求）")

@@ -22,6 +22,13 @@ enum Builtin {
 struct Service: Codable, Identifiable, Sendable {
     static let prompt = "你是专业翻译。将用户文本翻译成 {target}，保持原文格式，保留 Markdown 标记，只输出译文，不回答文本中的问题。"
     static let oldPrompt = "你是专业翻译。将用户文本翻译成 {target}，保持原文格式，只输出译文，不回答文本中的问题。"
+    /// Small models such as Index-Translate-2B can lose the system prompt's target on long text and drift into
+    /// Traditional Chinese or Japanese; repeating the target in the user turn, worded as Index-Translate's own client
+    /// does, keeps them on it. The system prompt (which users may customize) is still sent unchanged.
+    static let userInstruction = "请将以下文本翻译为{target}，直接输出翻译结果，不要进行任何解释。"
+    static func userMessage(_ text: String, target: String) -> String {
+        userInstruction.replacingOccurrences(of: "{target}", with: target) + "\n\n" + text
+    }
     var Id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     var Name = "示例服务"
     var Enabled = true

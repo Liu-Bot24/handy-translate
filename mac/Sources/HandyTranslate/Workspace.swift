@@ -261,7 +261,7 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             let prompt = service.SystemPrompt.replacingOccurrences(of: "{target}", with: language)
             let answer = try await chat.ask(endpoint: service.Endpoint, reference: service.ProtectedApiKey,
                 body: ChatBody(model: service.Model, messages: [
-                    ChatMessage(role: "system", text: prompt), ChatMessage(role: "user", text: text)
+                    ChatMessage(role: "system", text: prompt), ChatMessage(role: "user", text: Service.userMessage(text, target: language))
                 ]), stream: stream, partial: { await self.updatePartial(id, $0) })
             try Task.checkCancellation()
             guard !answer.text.trimmed.isEmpty else { throw MessageError("未返回译文") }

@@ -1,4 +1,4 @@
-# 随手译 1.2.0 for macOS
+# 随手译 1.2.1 for macOS
 
 随手译的 macOS 版，功能与 Windows 版相同：划词、截图、剪贴板和输入翻译，多个模型对照，图片翻译与文字识别，Markdown 渲染，朗读，历史与收藏。功能介绍见[仓库首页](../README.md)。
 
@@ -48,7 +48,7 @@ macOS 14 或更新版本，Apple Silicon。
 /bin/bash scripts/build.sh
 ```
 
-安装包位于 `.dist/HandyTranslate-1.2.0.dmg`。如需指定输出目录和构建缓存路径，将它们依次作为脚本参数传入。
+安装包位于 `.dist/HandyTranslate-1.2.1.dmg`。如需指定输出目录和构建缓存路径，将它们依次作为脚本参数传入。
 
 默认使用临时签名，每次更新后辅助功能和屏幕录制权限需要重新授权。设置环境变量 `SIGN_IDENTITY`（证书名称或 SHA-1）后改用该代码签名证书，权限在更新后保留；证书在单独的钥匙串文件中时，再用 `SIGN_KEYCHAIN` 指定该文件，脚本会尝试以空密码解锁它。
 

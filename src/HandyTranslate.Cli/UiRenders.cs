@@ -104,7 +104,7 @@ internal static class UiRenders
             Save(Settings(new AppSettings(), 1), $"settings-vision{suffix}.png", 860, 900);
             // About with a downloaded update; the controller never goes online here.
             var ready = new UpdateController(new Updater(), Updater.CurrentVersion);
-            ready.SetForVerification(UpdateController.Phase.Ready, new AppRelease(new Version(9, 9, 9), new Uri("https://example.com/setup.exe"), new string('0', 64), 1, Updater.ReleasesPage), "setup.exe");
+            ready.SetForVerification(UpdateController.Phase.Ready, new AppRelease(new Version(9, 9, 9), new Uri("https://example.com/setup.exe"), new string('0', 64), 1, Updater.ReleasesPage, "HandyTranslate-Setup-9.9.9.exe"), "setup.exe");
             var about = new SettingsWindow(settings, updates: ready); about.SelectVerificationTab(3);
             Save(about, $"settings-about{suffix}.png", 860, 720);
         }

@@ -80,6 +80,20 @@ internal static class UpdateChecks
             check(release is { Size: > 0 } r && r.Version == new Version(1, 3, 1) && r.Installer == feed.Url("/setup.exe") && r.Sha256.Length == 64,
                 "a newer release is offered with its Windows installer, not the Mac one");
 
+            // Which installer an install takes: the full package carries .NET; the small one needs the shared runtime.
+            string Assets(params string[] names) => JsonSerializer.Serialize(new { tag_name = "v1.3.1", draft = false, prerelease = false,
+                assets = names.Select(n => new { name = n, size = (long)installer.Length, browser_download_url = feed.Url("/setup.exe").AbsoluteUri,
+                    digest = "sha256:" + Convert.ToHexString(SHA256.HashData(installer)).ToLowerInvariant() }).ToArray() });
+            string? Pick(string json, Func<int, bool>? runtime) { try { return Updater.Parse(Encoding.UTF8.GetBytes(json), current, runtime)?.Name; } catch (InvalidOperationException ex) { return ex.Message; } }
+            var both = Assets("HandyTranslate-Setup-1.3.1.exe", "HandyTranslate-Setup-1.3.1-dotnet10.exe");
+            check(Pick(both, null) == "HandyTranslate-Setup-1.3.1.exe" && Pick(Assets("HandyTranslate-Setup-1.3.1-dotnet10.exe"), null)!.Contains("还没有 Windows 安装包"),
+                "an install of the full package always updates with the full package");
+            check(Pick(both, m => m == 10) == "HandyTranslate-Setup-1.3.1-dotnet10.exe" && Pick(both, _ => false) == "HandyTranslate-Setup-1.3.1.exe"
+                && Pick(Assets("HandyTranslate-Setup-1.3.1.exe", "HandyTranslate-Setup-1.3.1-dotnet11.exe"), m => m == 10) == "HandyTranslate-Setup-1.3.1.exe",
+                "the small package stays small only while the .NET runtime it needs is installed, otherwise it takes the full package");
+            check(Updater.InstalledSharedRuntime is { } installed && installed(Environment.Version.Major) && !installed(99),
+                "an app on the shared runtime finds the .NET desktop runtime it runs on");
+
             Answer(Release("v1.3.1", feed.Url("/setup.exe"), installer, name: "HandyTranslate-1.3.1.zip"));
             check((await Fails(() => updater.CheckAsync(current, default))).Contains("还没有 Windows 安装包"), "a release without a Windows installer says so");
             Answer(Release("v1.3.1", feed.Url("/setup.exe"), installer, digest: ""));
@@ -108,9 +122,13 @@ internal static class UpdateChecks
 
             File.WriteAllText(Path.Combine(folder, "HandyTranslate-Setup-1.2.1.exe"), "old");
             File.WriteAllText(Path.Combine(folder, "HandyTranslate-Setup-1.3.0.exe.part"), "old");
+            File.WriteAllText(Path.Combine(folder, "HandyTranslate-Setup-1.3.0-dotnet10.exe"), "old");
             File.WriteAllText(Path.Combine(folder, "HandyTranslate-Setup-1.3.1.exe"), "new");
+            File.WriteAllText(Path.Combine(folder, "HandyTranslate-Setup-1.3.1-dotnet10.exe"), "new");
             updater.RemoveOld(current);
-            check(Directory.GetFiles(folder).Select(Path.GetFileName).SequenceEqual(new[] { "HandyTranslate-Setup-1.3.1.exe" }), "installers for the running version or older are removed on start");
+            check(Directory.GetFiles(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal).SequenceEqual(new[] { "HandyTranslate-Setup-1.3.1-dotnet10.exe", "HandyTranslate-Setup-1.3.1.exe" }),
+                "installers for the running version or older are removed on start");
+            File.Delete(Path.Combine(folder, "HandyTranslate-Setup-1.3.1-dotnet10.exe"));
 
             // The controller runs check and download as one step and ends ready with the verified file.
             File.Delete(Path.Combine(folder, "HandyTranslate-Setup-1.3.1.exe"));

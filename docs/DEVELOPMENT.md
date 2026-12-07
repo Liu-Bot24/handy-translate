@@ -2,14 +2,15 @@
 
 ## 环境
 
-- Windows 10/11 x64，.NET 8 SDK
+- Windows 10/11 x64，.NET 10 SDK
 - 打包安装程序需要 Inno Setup 6（`winget install JRSoftware.InnoSetup`）
 
 ## 构建
 
 ```powershell
-./scripts/build.ps1            # 生成 dist\HandyTranslate.exe 和 dist\HandyTranslate.Cli.exe（依赖 .NET 8 运行时）
+./scripts/build.ps1            # 生成 dist\HandyTranslate.exe 和 dist\HandyTranslate.Cli.exe（依赖 .NET 10 桌面运行时）
 ./scripts/build_installer.ps1  # 生成 release\HandyTranslate-Setup-<版本>.exe（自带运行时）
+                               # 和 release\HandyTranslate-Setup-<版本>-dotnet10.exe（依赖 .NET 10 桌面运行时）
 ```
 
 版本号取自 `src/HandyTranslate/HandyTranslate.csproj` 中的 `<Version>`。

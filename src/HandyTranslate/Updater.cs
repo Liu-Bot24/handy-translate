@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -12,8 +14,8 @@ using System.Threading.Tasks;
 
 namespace HandyTranslate;
 
-/// <summary>A release newer than the running version, with its Windows installer.</summary>
-public sealed record AppRelease(Version Version, Uri Installer, string Sha256, long Size, Uri Page);
+/// <summary>A release newer than the running version, with the Windows installer chosen for this install.</summary>
+public sealed record AppRelease(Version Version, Uri Installer, string Sha256, long Size, Uri Page, string Name);
 
 /// <summary>
 /// Reads the latest GitHub release (drafts and pre-releases are never offered there), downloads its Windows installer
@@ -29,6 +31,16 @@ public sealed class Updater
     /// <summary>The running version, from the assembly's informational version ("1.3.0+commit").</summary>
     public static Version CurrentVersion { get; } =
         ParseVersion(typeof(Updater).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion) ?? new Version(0, 0, 0);
+
+    /// <summary>
+    /// Null for the full package, which carries its own .NET. For the small package, which runs on the shared .NET
+    /// desktop runtime: whether that runtime of a major version is installed here.
+    /// </summary>
+    public static Func<int, bool>? InstalledSharedRuntime { get; } =
+        File.Exists(Path.Combine(AppContext.BaseDirectory, "hostfxr.dll")) ? null : HasDesktopRuntime;
+
+    /// <summary>The small package is offered only when this says its runtime is installed; see InstalledSharedRuntime.</summary>
+    public Func<int, bool>? SharedRuntime { get; init; } = InstalledSharedRuntime;
 
     readonly Uri feed;
     readonly HttpClient client;
@@ -68,7 +80,7 @@ public sealed class Updater
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests) throw new InvalidOperationException("GitHub 暂时限制了查询次数，请稍后再试");
             if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"GitHub 返回 HTTP {(int)response.StatusCode}");
             var body = await ReadLimitedAsync(response, MaxFeed, timeout.Token);
-            return Parse(body, current);
+            return Parse(body, current, SharedRuntime);
         }
     }
 
@@ -85,7 +97,12 @@ public sealed class Updater
         return buffer.ToArray();
     }
 
-    internal static AppRelease? Parse(byte[] json, Version current)
+    /// <summary>
+    /// The full package, HandyTranslate-Setup-x.exe, works everywhere. An install of the small package takes the small
+    /// one, HandyTranslate-Setup-x-dotnetN.exe, when the .NET N desktop runtime is installed, so an update that moves
+    /// to a newer .NET switches to the full package instead of installing an app that cannot start.
+    /// </summary>
+    internal static AppRelease? Parse(byte[] json, Version current, Func<int, bool>? sharedRuntime = null)
     {
         JsonElement root;
         try { root = JsonDocument.Parse(json).RootElement; }
@@ -94,9 +111,12 @@ public sealed class Updater
         if (Flag(root, "draft") || Flag(root, "prerelease")) return null;
         var version = ParseVersion(Text(root, "tag_name")) ?? throw new InvalidOperationException("无法识别最新版本号");
         if (version <= current) return null;
-        string name = $"HandyTranslate-Setup-{version.ToString(3)}.exe";
-        var asset = root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array
-            ? assets.EnumerateArray().FirstOrDefault(a => a.ValueKind == JsonValueKind.Object && Text(a, "name") == name) : default;
+        var list = root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array
+            ? assets.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.Object).ToList() : new List<JsonElement>();
+        string small = $"HandyTranslate-Setup-{version.ToString(3)}-dotnet", full = $"HandyTranslate-Setup-{version.ToString(3)}.exe";
+        var asset = sharedRuntime == null ? default : list.FirstOrDefault(a => Text(a, "name") is { } n && n.StartsWith(small, StringComparison.Ordinal)
+            && n.EndsWith(".exe", StringComparison.Ordinal) && int.TryParse(n[small.Length..^4], out var major) && major > 0 && sharedRuntime(major));
+        if (asset.ValueKind != JsonValueKind.Object) asset = list.FirstOrDefault(a => Text(a, "name") == full);
         if (asset.ValueKind != JsonValueKind.Object) throw new InvalidOperationException($"新版本 {version.ToString(3)} 还没有 Windows 安装包");
         var digest = Text(asset, "digest") ?? "";
         if (!digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) || digest.Length != 71 || !digest[7..].All(Uri.IsHexDigit))
@@ -106,7 +126,17 @@ public sealed class Updater
         if (!Uri.TryCreate(Text(asset, "browser_download_url"), UriKind.Absolute, out var download) || download.Scheme != Uri.UriSchemeHttps && !download.IsLoopback)
             throw new InvalidOperationException("新版本的下载地址无效");
         var page = Uri.TryCreate(Text(root, "html_url"), UriKind.Absolute, out var html) ? html : ReleasesPage;
-        return new AppRelease(version, download, digest[7..].ToLowerInvariant(), size, page);
+        return new AppRelease(version, download, digest[7..].ToLowerInvariant(), size, page, Text(asset, "name")!);
+    }
+
+    /// <summary>Looks next to the runtime this app runs on: &lt;dotnet&gt;\shared\Microsoft.WindowsDesktop.App\N.*.</summary>
+    static bool HasDesktopRuntime(int major)
+    {
+        try {
+            var root = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+            var desktop = Path.Combine(root, "shared", "Microsoft.WindowsDesktop.App");
+            return Directory.Exists(desktop) && Directory.EnumerateDirectories(desktop, major + ".*").Any();
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
 
     static string? Text(JsonElement element, string name) => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
@@ -116,7 +146,7 @@ public sealed class Updater
     public async Task<string> DownloadAsync(AppRelease release, IProgress<double>? progress, CancellationToken token)
     {
         Directory.CreateDirectory(Folder);
-        var path = Path.Combine(Folder, $"HandyTranslate-Setup-{release.Version.ToString(3)}.exe");
+        var path = Path.Combine(Folder, release.Name);
         if (File.Exists(path) && new FileInfo(path).Length == release.Size && await HashAsync(path, token) == release.Sha256) return path;
         var partial = path + ".part";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);

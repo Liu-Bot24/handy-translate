@@ -1,4 +1,4 @@
-# Builds the app and the developer checks into dist\ (requires the .NET 8 runtime to run).
+# Builds the app and the developer checks into dist\ (requires the .NET 10 desktop runtime to run).
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'

@@ -1,4 +1,6 @@
 ; Inno Setup script for 随手译 (Handy Translate). Built by scripts/build_installer.ps1, which passes AppVersion and SourceDir.
+; Two packages share it: the full one carries .NET; with FrameworkDependent=<major> it builds the small one, which runs on
+; the shared .NET desktop runtime, checks for that runtime first, and removes the runtime files a full install left.
 ; Installs per user (no admin). Settings, API keys and history live in %LOCALAPPDATA%\HandyTranslate and are
 ; never part of the package; uninstalling leaves them in place.
 ; Up to 1.0.3 the app was 译取 (YiQu): installed as {autopf}\YiQu\YiQu.exe with data in %LOCALAPPDATA%\YiQu.
@@ -14,6 +16,11 @@
 #endif
 #ifndef SourceDir
   #error SourceDir must be defined (run scripts/build_installer.ps1)
+#endif
+#ifdef FrameworkDependent
+  #ifndef RuntimeFiles
+    #error RuntimeFiles must be defined with FrameworkDependent (run scripts/build_installer.ps1)
+  #endif
 #endif
 
 [Setup]
@@ -33,7 +40,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 OutputDir=..\release
+#ifdef FrameworkDependent
+OutputBaseFilename=HandyTranslate-Setup-{#AppVersion}-dotnet{#FrameworkDependent}
+#else
 OutputBaseFilename=HandyTranslate-Setup-{#AppVersion}
+#endif
 SetupIconFile=..\src\HandyTranslate\Assets\HandyTranslate.ico
 UninstallDisplayIcon={app}\HandyTranslate.exe
 UninstallDisplayName={#AppDisplayName}
@@ -61,6 +72,10 @@ Type: files; Name: "{autoprograms}\{#PreviousDisplayName}.lnk"
 Type: files; Name: "{autodesktop}\{#PreviousDisplayName}.lnk"
 ; Program files of 译取 when it was installed into the folder now used.
 Type: files; Name: "{app}\{#LegacyName}.*"
+#ifdef FrameworkDependent
+; The .NET files of a full install. Left in place, they would make the app start on that partial copy of .NET.
+#include RuntimeFiles
+#endif
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -119,6 +134,65 @@ begin
       and (CompareText(ExtractFileName(RemoveBackslash(LegacyDir)), '{#LegacyName}') = 0) then
     DelTree(LegacyDir, True, True, True);
 end;
+
+#ifdef FrameworkDependent
+const
+  RuntimeMajor = '{#FrameworkDependent}';
+  RuntimePage = 'https://dotnet.microsoft.com/download/dotnet/{#FrameworkDependent}.0';
+
+// Looks where the .NET host looks: DOTNET_ROOT, the location the .NET installer registered, then Program Files.
+function HasDesktopRuntime(): Boolean;
+var
+  Roots: array[0..3] of String;
+  FindRec: TFindRec;
+  I: Integer;
+begin
+  Result := False;
+  Roots[0] := GetEnv('DOTNET_ROOT_X64');
+  Roots[1] := GetEnv('DOTNET_ROOT');
+  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Roots[2]) then
+    Roots[2] := '';
+  Roots[3] := ExpandConstant('{commonpf64}\dotnet');
+  for I := 0 to 3 do
+    if (Roots[I] <> '') and FindFirst(AddBackslash(Roots[I]) + 'shared\Microsoft.WindowsDesktop.App\' + RuntimeMajor + '.*', FindRec) then
+    begin
+      try
+        repeat
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            Result := True;
+        until Result or not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
+      if Result then
+        Exit;
+    end;
+end;
+
+function InitializeSetup(): Boolean;
+var
+  OldDir: String;
+  ErrorCode: Integer;
+begin
+  Result := HasDesktopRuntime();
+  if Result then
+    Exit;
+  Log('.NET ' + RuntimeMajor + ' desktop runtime not found; setup stops.');
+  if WizardSilent() then
+  begin
+    // An update started from the app, which has quit for it: start the installed version again rather than leave none.
+    if (ExpandConstant('{param:RELAUNCH|0}') <> '0')
+        and RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B9E-3A57-4C1E-9B7D-2E8A41D3C0F5}_is1', 'Inno Setup: App Path', OldDir)
+        and FileExists(AddBackslash(OldDir) + 'HandyTranslate.exe') then
+      Exec(AddBackslash(OldDir) + 'HandyTranslate.exe', '--background', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+  end
+  else if MsgBox('这个安装包需要 .NET ' + RuntimeMajor + ' 桌面运行时（x64），但这台电脑上没有找到。' + #13#10#13#10 +
+      '可以改用完整安装包 HandyTranslate-Setup-{#AppVersion}.exe，它自带运行时，不需要另外安装；' +
+      '也可以先安装 .NET ' + RuntimeMajor + ' 桌面运行时，再运行这个安装包。' + #13#10#13#10 +
+      '现在打开微软的 .NET ' + RuntimeMajor + ' 下载页面吗？', mbConfirmation, MB_YESNO) = IDYES then
+    ShellExec('open', RuntimePage, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+end;
+#endif
 
 // The uninstaller has no Restart Manager step.
 function InitializeUninstall(): Boolean;

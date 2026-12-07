@@ -36,7 +36,7 @@ public sealed class MainWindow : ShellWindow
     readonly ToggleButton sourceMarkdown;
     readonly List<(ToggleButton Toggle, MarkdownText Body)> resultViews = new();
     readonly Button modelPicker;
-    readonly TextBlock modelPickerLabel = new() { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(7, 0, 6, 1) };
+    readonly TextBlock modelPickerLabel = new() { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(7, 0, 6, 0) };
     // One popup serves the title bar's model list and each result's "another model" list.
     readonly Popup menu = new() { StaysOpen = false, AllowsTransparency = true, Placement = PlacementMode.Custom, PopupAnimation = PopupAnimation.Fade };
     UIElement? menuOwner;

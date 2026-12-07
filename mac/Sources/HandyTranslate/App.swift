@@ -7,7 +7,9 @@ struct HandyTranslate {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         let application = NSApplication.shared
-        if !arguments.isEmpty {
+        // An update starts the new version with --updated, and --background to stay in the menu bar.
+        let relaunched = !arguments.isEmpty && arguments.allSatisfy { $0 == "--updated" || $0 == "--background" }
+        if !arguments.isEmpty && !relaunched {
             application.setActivationPolicy(.prohibited)
             Task { @MainActor in
                 do {
@@ -32,7 +34,7 @@ struct HandyTranslate {
             application.run()
         } else {
             application.setActivationPolicy(.accessory)
-            let delegate = DesktopApp()
+            let delegate = DesktopApp(updated: arguments.contains("--updated"), background: arguments.contains("--background"))
             application.delegate = delegate
             withExtendedLifetime(delegate) { application.run() }
         }
@@ -50,8 +52,20 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
     private var keyMonitor: Any?
     private let integrate: Bool
     private let startupError: String
+    private let updated: Bool
+    private let background: Bool
+    private var updateTimer: Timer?
+    static let updateInterval: TimeInterval = 6 * 3600
+    /// Installs the downloaded disk image and starts the new version (in the menu bar when background is set).
+    /// Checks replace it.
+    var launchInstaller: (_ image: URL, _ version: [Int], _ background: Bool) throws -> Void = { image, version, background in
+        try Updater.install(image: image, version: version)
+        try Updater.relaunch(background: background)
+        NSApp.terminate(nil)
+    }
 
-    init(store: DataStore? = .standard, integrate: Bool = true) {
+    init(store: DataStore? = .standard, integrate: Bool = true, updated: Bool = false, background: Bool = false,
+         updates: UpdateState? = nil) {
         let settings: Settings
         let error: String
         do {
@@ -61,8 +75,10 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
             settings = Settings()
             error = "读取设置失败：" + failure.localizedDescription
         }
-        model = Workspace(settings: settings, store: store)
+        model = Workspace(settings: settings, store: store, updates: updates)
         self.integrate = integrate
+        self.updated = updated
+        self.background = background
         startupError = error
         super.init()
         model.status = error
@@ -86,6 +102,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
         model.showSettings = { [weak self] in self?.showSettings() }
         model.pinWindow = { [weak self] pinned in self?.mainWindow?.level = pinned ? .floating : .normal }
         model.applyShortcuts = { [weak self] in self?.registerShortcuts(report: true) }
+        model.installUpdate = { [weak self] in self?.installUpdate(background: false) }
         model.pauseShortcuts = { [weak self] paused in
             guard let self else { return }
             if paused { self.hotkeys?.stop(); self.hotkeys = nil } else { self.registerShortcuts(report: false) }
@@ -112,7 +129,37 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
             }
             return event
         }
-        showMain()
+        if updated && model.status.isEmpty { model.status = "已更新到 " + Updater.text(model.updates.current) }
+        if integrate {
+            model.updates.updater.removeOld(current: model.updates.current)
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateTick() }
+            }
+        }
+        if !background { showMain() }
+    }
+
+    /// With automatic updates on, checks GitHub every few hours, and installs a downloaded update once no window is
+    /// open and nothing is running; the new version starts in the menu bar.
+    func updateTick(now: Date = Date()) {
+        let updates = model.updates
+        guard model.settings.AutoUpdate else { return }
+        if updates.phase == .ready {
+            if canInstallQuietly { installUpdate(background: true) }
+        } else if !updates.busy, updates.lastChecked.map({ now.timeIntervalSince($0) >= Self.updateInterval }) ?? true {
+            updates.check()
+        }
+    }
+
+    var canInstallQuietly: Bool {
+        ![mainWindow, settingsWindow, historyWindow].contains { $0?.isVisible == true } && !model.busy && model.speaking == nil
+    }
+
+    func installUpdate(background: Bool) {
+        let updates = model.updates
+        guard updates.phase == .ready, let image = updates.image, let release = updates.release else { return }
+        do { try launchInstaller(image, release.version, background) }
+        catch { updates.installFailed(error.localizedDescription) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -123,6 +170,8 @@ final class DesktopApp: NSObject, NSApplicationDelegate {
     }
 
     func finish() {
+        updateTimer?.invalidate()
+        updateTimer = nil
         hotkeys?.stop()
         model.stopSpeaking()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }

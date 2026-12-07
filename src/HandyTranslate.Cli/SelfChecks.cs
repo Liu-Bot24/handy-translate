@@ -16,6 +16,7 @@ internal static class SelfChecks
     static async Task Verify()
     {
         RegressionProperties.Run(Check);
+        await UpdateChecks.Run(Check);
         Check(NativeDesktop.IsSelectionClipboardOwner(10, 10) && !NativeDesktop.IsSelectionClipboardOwner(10, 20) && !NativeDesktop.IsSelectionClipboardOwner(0, 0), "clipboard source owner checked");
         Check(NativeDesktop.CanRestoreClipboard(8, 8, 10, 10, true) && !NativeDesktop.CanRestoreClipboard(8, 9, 10, 10, true) && !NativeDesktop.CanRestoreClipboard(8, 8, 10, 20, true)
             && NativeDesktop.CanRestoreClipboard(8, 8, 10, 0, false) && !NativeDesktop.CanRestoreClipboard(8, 9, 10, 0, false), "clipboard restore preserves newer copies");

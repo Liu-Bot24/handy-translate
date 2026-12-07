@@ -87,6 +87,10 @@ internal static class UiRenders
             Save(Folded(settings), $"main-folded{suffix}.png", 820, 1000);
             Save(Home(settings, source, results), $"main-results{suffix}.png", 820, 660);
             Save(Home(picked, source, looped), $"main-loop{suffix}.png", 820, 660);
+            // Long source and results, both scrolled: the two scroll bars share the gutter beside the cards.
+            RenderContent(Home(settings, longText + "\n" + longText, longResults), Path.Combine(directory, $"main-scrolled{suffix}.png"), 820, 900, content => {
+                foreach (var viewer in Descendants<ScrollViewer>(content)) viewer.ScrollToVerticalOffset(viewer.Content is StackPanel ? 260 : 60);
+            });
             RenderElement(new MainWindow(picked).ModelMenuContent(), Path.Combine(directory, $"model-menu{suffix}.png"), 300, 260, "Bg");
             Save(Home(markdownSettings, markdownSource, markdownResults), $"main-markdown{suffix}.png", 820, 1000);
             Save(Home(settings, "", Array.Empty<TranslationResult>()), $"main-empty{suffix}.png", 820, 660);
@@ -98,8 +102,18 @@ internal static class UiRenders
             Save(Settings(settings, 1), $"settings-ocr{suffix}.png", 860, 720);
             Save(Settings(new AppSettings { Ocr = new OcrSettings { Provider = "windows" } }, 1), $"settings-windows-ocr{suffix}.png", 860, 720);
             Save(Settings(new AppSettings(), 1), $"settings-vision{suffix}.png", 860, 900);
+            // About with a downloaded update; the controller never goes online here.
+            var ready = new UpdateController(new Updater(), Updater.CurrentVersion);
+            ready.SetForVerification(UpdateController.Phase.Ready, new AppRelease(new Version(9, 9, 9), new Uri("https://example.com/setup.exe"), new string('0', 64), 1, Updater.ReleasesPage), "setup.exe");
+            var about = new SettingsWindow(settings, updates: ready); about.SelectVerificationTab(3);
+            Save(about, $"settings-about{suffix}.png", 860, 720);
         }
+
         Theme.Initialize(false);
+        var current = new UpdateController(new Updater(), Updater.CurrentVersion);
+        current.SetForVerification(UpdateController.Phase.UpToDate);
+        var upToDate = new SettingsWindow(settings, updates: current); upToDate.SelectVerificationTab(3);
+        Save(upToDate, "settings-about-current.png", 860, 720);
         Save(Home(settings, source, results), "main-narrow.png", 520, 660);
         Save(Home(settings, source, Array.Empty<TranslationResult>(), busy: true), "main-busy.png", 820, 660);
         Save(Home(settings, "Example text for failure rendering.", new[] { new TranslationResult("失败状态示例", "", "无法连接服务，请检查网络和接口地址") }), "main-error.png", 820, 660);
@@ -110,6 +124,14 @@ internal static class UiRenders
         Save(new HistoryWindow(_ => { }, new List<HistoryEntry>()), "history-empty.png", 920, 620);
     }
 
+    static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var item in Descendants<T>(child)) yield return item;
+        }
+    }
     /// <summary>A piece of UI that lives outside a window, such as a popup's content, on the palette color <paramref name="background"/>.</summary>
     static void RenderElement(FrameworkElement element, string file, int width, int height, string background)
     {
@@ -120,7 +142,8 @@ internal static class UiRenders
         window.FontFamily = Theme.UiFont; window.FontSize = 13;
         RenderContent(window, file, width, height);
     }
-    static void RenderContent(Window window, string file, int width, int height)
+    /// <param name="arranged">Runs once laid out, before recording, e.g. to scroll.</param>
+    static void RenderContent(Window window, string file, int width, int height, Action<FrameworkElement>? arranged = null)
     {
         if (window.Content is not FrameworkElement content) throw new InvalidOperationException("窗口没有可渲染内容");
         // Render detached content so Window.SourceInitialized cannot run.
@@ -137,6 +160,7 @@ internal static class UiRenders
         host.Measure(new Size(width, height));
         host.Arrange(new Rect(0, 0, width, height));
         host.UpdateLayout();
+        if (arranged != null) { arranged(content); host.UpdateLayout(); }
         // Flush binding and template work before recording the detached visual tree.
         Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
         host.UpdateLayout();

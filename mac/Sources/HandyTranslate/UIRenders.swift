@@ -132,6 +132,15 @@ enum UIRenders {
             try save(prefs(settings, 2), "settings-general", 860, 720)
             try save(prefs(settings, 2, conflict: true), "settings-general-conflict", 860, 900)
             try save(prefs(settings, 2), "settings-general-tall", 860, 900)
+            func about(_ phase: UpdateState.Phase) -> SettingsView {
+                let app = Workspace(settings: settings)
+                let offered = AppRelease(version: [9, 9, 9], image: Updater.releasesPage, sha256: String(repeating: "0", count: 64),
+                                         size: 1, page: Updater.releasesPage)
+                app.updates.setForVerification(phase, release: phase == .ready ? offered : nil)
+                return SettingsView(app: app, tab: 3, fixture: true, close: {})
+            }
+            try save(about(.ready), "settings-about", 860, 720)
+            try save(about(.upToDate), "settings-about-current", 860, 720)
         }
         print("通过：\(count) 张离屏窗口截图")
         try menuBarIcon(directory)
@@ -202,9 +211,14 @@ enum UIRenders {
                 count += 1
             }
         }
-        // Source text taller than the box, to check the scroll bar once it is needed.
+        // Source text taller than its box and results taller than the window, to check that both scroll bars sit in
+        // the same right margin (render with -AppleShowScrollBars Always to see them).
         if let main = NSApp.windows.first(where: { $0.title == "随手译" }), let frame = main.contentView?.superview {
             desktop.model.source = long + "\n" + long
+            desktop.model.cards = settings.Services.prefix(2).enumerated().map { index, service in
+                ResultCard(id: "long\(index)", result: Translation(ServiceName: service.Name, Text: long, elapsed: 1200),
+                           service: service, generating: false, folded: false)
+            }
             for dark in [false, true] {
                 main.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 try await Task.sleep(for: .milliseconds(300))
@@ -215,6 +229,18 @@ enum UIRenders {
                 guard let png = bitmap.representation(using: .png, properties: [:]) else { throw MessageError("无法编码 window-main-long") }
                 try png.write(to: directory.appendingPathComponent("window-main-long" + (dark ? "-dark" : "") + ".png"), options: .atomic)
                 count += 1
+            }
+            // The source's and the results' scroll bars both end at the window's right edge, whatever the scroll bar
+            // style, and the results keep the width of the card above them.
+            let bars = SlimScrollBars.scrollViews(in: frame).compactMap { $0.verticalScroller as? SlimScrollBars.GutterScroller }
+            guard bars.count >= 2 else { throw MessageError("主窗口只找到 \(bars.count) 条对齐边距的滚动条") }
+            for bar in bars where abs(bar.convert(bar.bounds, to: nil).maxX - frame.bounds.width) > 1 {
+                throw MessageError("滚动条没有贴在窗口右边：\(bar.convert(bar.bounds, to: nil))")
+            }
+            if let results = SlimScrollBars.scrollViews(in: frame).first(where: { !($0.documentView is NSTextView) }),
+               let document = results.documentView,
+               abs(document.convert(document.bounds, to: nil).maxX - frame.bounds.width) > 1 {
+                throw MessageError("结果区内容被滚动条挤窄：\(document.convert(document.bounds, to: nil))")
             }
         }
         guard count == 8 else { throw MessageError("真实窗口截图只有 \(count) 张") }

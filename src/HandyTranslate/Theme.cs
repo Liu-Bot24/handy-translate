@@ -188,7 +188,8 @@ public static class Theme
         IconMax = "", IconRestore = "", IconClose = "", IconTranslate = "",
         IconReuse = "", IconSend = "",
         IconClear = "\uEA99", IconStop = "\uE71A", IconRefresh = "\uE72C",
-        IconSwitch = "\uE8AB", IconChevronDown = "\uE70D", IconLayers = "\uE81E", IconWarning = "\uE7BA";
+        IconSwitch = "\uE8AB", IconChevronDown = "\uE70D", IconLayers = "\uE81E", IconWarning = "\uE7BA",
+        IconInfo = "\uE946", IconOpen = "\uE8A7";
 }
 
 /// <summary>

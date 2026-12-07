@@ -110,6 +110,8 @@ struct Settings: Codable, Sendable {
     var MarkdownResults = false
     var HistoryView = "both"
     var Shortcuts = ShortcutSettings()
+    /// Check GitHub for new releases and install them while the window is hidden. Missing in older files, so on.
+    var AutoUpdate = true
 
     init() {}
 
@@ -128,6 +130,7 @@ struct Settings: Codable, Sendable {
         MarkdownResults = try values.decodeIfPresent(Bool.self, forKey: .MarkdownResults) ?? MarkdownResults
         HistoryView = try values.decodeIfPresent(String.self, forKey: .HistoryView) ?? HistoryView
         Shortcuts = try values.decodeIfPresent(ShortcutSettings.self, forKey: .Shortcuts) ?? Shortcuts
+        AutoUpdate = try values.decodeIfPresent(Bool.self, forKey: .AutoUpdate) ?? AutoUpdate
         try validate()
         ensureSelection()
     }

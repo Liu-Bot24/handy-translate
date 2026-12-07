@@ -316,6 +316,7 @@ enum Checks {
         try report.check(saved == sample && reference != sample, "钥匙串测试专用条目写入和读取")
         let removed = Keychain.remove(reference, namespace: namespace)
         try report.check(removed && (try? Keychain.read(reference, namespace: namespace)) == nil, "钥匙串测试专用条目删除")
+        try updateParsing(&report)
         report.finish()
     }
 
@@ -484,6 +485,7 @@ enum Checks {
         try await until { !model.busy }
         try report.check(model.cards.first?.result.Text == "开头。并逐项核对，" && model.cards.first?.result.warning == RepetitionGuard.notice,
                          "非流式回答中的循环同样截断")
+        try await updateFlow(&report)
         report.finish()
     }
 
@@ -957,5 +959,248 @@ enum Checks {
     private static func errorText(_ run: () async throws -> Void) async -> String {
         do { try await run(); return "" }
         catch { return error.localizedDescription }
+    }
+}
+
+/// GET routes on 127.0.0.1 standing in for GitHub in the update checks.
+private final class UpdateFeed: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "HandyTranslate.UpdateFeed")
+    private let lock = NSLock()
+    private var routes: [String: (Int, Data)] = [:]
+    private var log: [String] = []
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.start(queue: self.queue)
+            self.read(connection, existing: Data())
+        }
+        listener.start(queue: queue)
+    }
+
+    func stop() { listener.cancel() }
+
+    func base() async throws -> String {
+        for _ in 0..<100 {
+            if let port = listener.port, port.rawValue != 0 { return "http://127.0.0.1:\(port)" }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw MessageError("回环更新源未启动")
+    }
+
+    subscript(path: String) -> (Int, Data)? {
+        get { lock.withLock { routes[path] } }
+        set { lock.withLock { routes[path] = newValue } }
+    }
+    var requests: [String] { lock.withLock { log } }
+
+    private func read(_ connection: NWConnection, existing: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self, error == nil else { connection.cancel(); return }
+            var all = existing
+            if let data { all.append(data) }
+            if all.range(of: Data("\r\n\r\n".utf8)) != nil {
+                let line = String(decoding: all.prefix { $0 != 13 }, as: UTF8.self).split(separator: " ")
+                let path = line.count >= 2 ? String(line[1]) : "/"
+                let (status, body) = self.lock.withLock { () -> (Int, Data) in
+                    self.log.append(path)
+                    return self.routes[path] ?? (404, Data())
+                }
+                var packet = Data("HTTP/1.1 \(status) Fixture\r\nContent-Type: application/octet-stream\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+                packet.append(body)
+                connection.send(content: packet, completion: .contentProcessed { _ in connection.cancel() })
+            } else if !done && all.count < 65536 { self.read(connection, existing: all) }
+            else { connection.cancel() }
+        }
+    }
+}
+
+private final class Recorded<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [Value] = []
+    func add(_ value: Value) { lock.withLock { items.append(value) } }
+    var all: [Value] { lock.withLock { items } }
+}
+
+extension Checks {
+    private static func release(_ tag: String, image: String, bytes: Data, name: String? = nil, prerelease: Bool = false,
+                                draft: Bool = false, digest: String? = nil, size: Int? = nil) -> Data {
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        let asset: [String: Any] = ["name": name ?? "HandyTranslate-\(version).dmg", "size": size ?? bytes.count,
+                                    "digest": digest ?? "sha256:" + Updater.sha256(bytes), "browser_download_url": image]
+        let root: [String: Any] = ["tag_name": tag, "draft": draft, "prerelease": prerelease,
+                                   "html_url": "https://github.com/Liu-Bot24/handy-translate/releases/tag/" + tag, "assets": [asset]]
+        return try! JSONSerialization.data(withJSONObject: root)
+    }
+
+    private static func failureText(_ run: () throws -> Void) -> String {
+        do { try run(); return "" } catch { return error.localizedDescription }
+    }
+
+    /// Version numbers and which GitHub releases are offered; no network.
+    private static func updateParsing(_ report: inout Report) throws {
+        let versions: [(String, [Int]?)] = [("v1.3.0", [1, 3, 0]), ("1.3", [1, 3, 0]), ("1.3.0+abc", [1, 3, 0]), ("V2.0.1-beta", [2, 0, 1]),
+                                            ("1.2.3.4", [1, 2, 3]), ("", nil), ("1", nil), ("v1.x", nil), ("1..2", nil), ("-1.0", nil)]
+        try report.check(versions.allSatisfy { Updater.version($0.0) == $0.1 }, "读取版本号：带 v、构建号都可以，无效写法不认")
+        try report.check(Updater.newer([1, 3, 1], than: [1, 3, 0]) && Updater.newer([1, 10, 0], than: [1, 9, 9])
+                         && !Updater.newer([1, 3, 0], than: [1, 3, 0]) && !Updater.newer([1, 2, 9], than: [1, 3, 0]), "按数字比较版本新旧")
+        let bytes = Data("dmg".utf8), current = [1, 3, 0], link = "https://example.com/a.dmg"
+        let found = try Updater.parse(release("v1.3.1", image: link, bytes: bytes), current: current)
+        try report.check(found?.version == [1, 3, 1] && found?.sha256 == Updater.sha256(bytes) && found?.size == 3 && found?.name == "1.3.1",
+                         "提供更新的版本及其 Mac 安装包和校验值")
+        let skipped = [release("v1.3.0", image: link, bytes: bytes), release("v1.2.0", image: link, bytes: bytes),
+                       release("v1.4.0", image: link, bytes: bytes, prerelease: true), release("v1.4.0", image: link, bytes: bytes, draft: true)]
+        try report.check(try skipped.allSatisfy { try Updater.parse($0, current: current) == nil }, "同版本、旧版本、预发布和草稿都不提供")
+        func failure(_ data: Data) -> String { failureText { _ = try Updater.parse(data, current: current) } }
+        try report.check(failure(release("v1.3.1", image: link, bytes: bytes, name: "HandyTranslate-Setup-1.3.1.exe")).contains("还没有 Mac 安装包")
+                         && failure(release("v1.3.1", image: link, bytes: bytes, digest: "")).contains("没有校验值")
+                         && failure(release("v1.3.1", image: link, bytes: bytes, size: 0)).contains("大小异常")
+                         && failure(release("v1.3.1", image: "http://example.com/a.dmg", bytes: bytes)).contains("下载地址无效"),
+                         "缺 Mac 安装包、校验值、正常大小或安全下载地址时说明原因，不下载")
+    }
+
+    /// Download and verification against a loopback feed, the update state, when updates install, and a real
+    /// install from a disk image when running from a signed app.
+    private static func updateFlow(_ report: inout Report) async throws {
+        let feed = try UpdateFeed()
+        defer { feed.stop() }
+        let base = try await feed.base()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("handytranslate-update-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let downloads = folder.appendingPathComponent("downloads", isDirectory: true)
+        let current = [1, 3, 0]
+        let updater = Updater(feed: URL(string: base + "/latest")!, folder: downloads)
+        let image = Data((0..<200_000).map { UInt8($0 % 251) })
+        feed["/image.dmg"] = (200, image)
+        feed["/latest"] = (200, release("v1.3.1", image: base + "/image.dmg", bytes: image))
+        guard let found = try await updater.check(current: current) else { throw MessageError("回环更新源没有提供新版本") }
+        let progress = Recorded<Double>()
+        let path = try await updater.download(found) { progress.add($0) }
+        try report.check((try? Data(contentsOf: path)) == image && progress.all.last == 1 && path.lastPathComponent == "HandyTranslate-1.3.1.dmg",
+                         "下载安装包并按 GitHub 公布的 SHA-256 校验")
+        let served = feed.requests.count
+        _ = try await updater.download(found)
+        try report.check(feed.requests.count == served, "已下载并校验过的安装包直接复用")
+        let files = FileManager.default
+        func leftovers() -> Bool { files.fileExists(atPath: path.path) || files.fileExists(atPath: path.appendingPathExtension("part").path) }
+        try files.removeItem(at: path)
+        var tampered = image
+        tampered[10] ^= 0xFF
+        feed["/image.dmg"] = (200, tampered)
+        let tamper = await errorText { _ = try await updater.download(found) }
+        feed["/image.dmg"] = (200, image.prefix(1000))
+        let short = await errorText { _ = try await updater.download(found) }
+        feed["/image.dmg"] = (200, image + Data(count: 70_000))
+        let long = await errorText { _ = try await updater.download(found) }
+        try report.check(tamper.contains("校验失败") && short.contains("下载不完整") && long.contains("大小不符") && !leftovers(),
+                         "内容被改、下载不全或多出内容的安装包都丢弃，不留文件（\(tamper)；\(short)；\(long)）")
+        for name in ["HandyTranslate-1.2.9.dmg", "HandyTranslate-1.3.0.dmg", "HandyTranslate-1.3.1.dmg"] {
+            files.createFile(atPath: downloads.appendingPathComponent(name).path, contents: Data())
+        }
+        updater.removeOld(current: current)
+        try report.check((try? files.contentsOfDirectory(atPath: downloads.path)) == ["HandyTranslate-1.3.1.dmg"], "启动时删掉当前及更旧版本的安装包")
+
+        feed["/image.dmg"] = (200, image)
+        let state = UpdateState(updater: updater, current: current)
+        let first = state.check()
+        let joined = state.check()
+        await first.value
+        try report.check(first == joined && state.phase == .ready && state.image.flatMap { try? Data(contentsOf: $0) } == image
+                         && state.status == "新版本 1.3.1 已下载", "检查到新版本即下载，再次检查并入正在进行的一次，完成后可安装")
+        feed["/latest"] = (200, release("v1.3.0", image: base + "/image.dmg", bytes: image))
+        let latest = UpdateState(updater: updater, current: current)
+        await latest.check().value
+        try report.check(latest.phase == .upToDate && latest.status.hasPrefix("已是最新版本"), "没有更新版本时显示已是最新")
+        feed["/latest"] = (500, Data())
+        let before = latest.lastChecked ?? .distantFuture
+        try await Task.sleep(for: .milliseconds(30))
+        await latest.check().value
+        try report.check(latest.phase == .failed && latest.status == "检查更新失败：GitHub 返回 HTTP 500" && !latest.busy
+                         && (latest.lastChecked ?? .distantPast) > before, "检查失败说明原因，可以重试，失败也算一次检查")
+
+        // When the update installs: never with a window open, a task running or automatic updates off.
+        let ready = UpdateState(updater: updater, current: current)
+        ready.setForVerification(.ready, release: found, image: path)
+        let desktop = DesktopApp(store: DataStore(directory: folder.appendingPathComponent("store", isDirectory: true)), integrate: false, updates: ready)
+        defer { desktop.finish() }
+        let calls = Recorded<String>()
+        desktop.launchInstaller = { _, version, background in calls.add(Updater.text(version) + (background ? " 后台" : " 前台")) }
+        desktop.start()
+        try await Task.sleep(for: .milliseconds(150))
+        desktop.updateTick()
+        let whileOpen = calls.all.isEmpty && desktop.mainWindow?.isVisible == true
+        desktop.mainWindow?.orderOut(nil)
+        desktop.model.settings.AutoUpdate = false
+        desktop.updateTick()
+        let whileOff = calls.all.isEmpty
+        desktop.model.settings.AutoUpdate = true
+        desktop.model.busy = true
+        desktop.updateTick()
+        let whileBusy = calls.all.isEmpty
+        desktop.model.busy = false
+        try report.check(whileOpen && whileOff && whileBusy, "主窗口开着、有任务进行或关闭自动更新时都不自动安装")
+        desktop.updateTick()
+        try report.check(calls.all == ["1.3.1 后台"], "窗口都关闭、没有任务时自动安装，新版本在菜单栏启动")
+        desktop.model.installUpdate()
+        try report.check(calls.all.last == "1.3.1 前台", "立即更新安装后打开主窗口")
+        desktop.launchInstaller = { _, _, _ in throw MessageError("测试用失败") }
+        desktop.model.installUpdate()
+        try report.check(ready.phase == .failed && ready.status == "安装更新失败：测试用失败", "安装失败时显示原因")
+        await ready.check().value
+        let checked = feed.requests.count
+        desktop.updateTick()
+        let waited = feed.requests.count == checked && !ready.busy
+        desktop.updateTick(now: Date().addingTimeInterval(DesktopApp.updateInterval + 60))
+        try report.check(waited && ready.busy, "上次检查不到 6 小时不再检查，满 6 小时后再次检查")
+        try await until { !ready.busy }
+
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            print("跳过安装检查：不是从签名的应用运行")
+            return
+        }
+        try installCheck(&report, root: folder.appendingPathComponent("install", isDirectory: true))
+    }
+
+    /// Installs copies of the running app from disk images made here, into a folder of their own.
+    private static func installCheck(_ report: inout Report, root: URL) throws {
+        let files = FileManager.default
+        let app = Bundle.main.bundleURL
+        let version = Updater.version(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? []
+        let applications = root.appendingPathComponent("Applications", isDirectory: true)
+        let installed = applications.appendingPathComponent("HandyTranslate.app", isDirectory: true)
+        let discarded = root.appendingPathComponent("discarded", isDirectory: true)
+        try files.createDirectory(at: applications, withIntermediateDirectories: true)
+        try files.createDirectory(at: discarded, withIntermediateDirectories: true)
+        try Updater.run("/usr/bin/ditto", [app.path, installed.path], failure: "无法复制测试用的已安装应用")
+        let marker = installed.appendingPathComponent("Contents/old-marker")
+        try Data("old".utf8).write(to: marker)
+        func image(_ name: String, tamper: Bool) throws -> URL {
+            let source = root.appendingPathComponent(name, isDirectory: true)
+            try files.createDirectory(at: source, withIntermediateDirectories: true)
+            let copy = source.appendingPathComponent("HandyTranslate.app", isDirectory: true)
+            try Updater.run("/usr/bin/ditto", [app.path, copy.path], failure: "无法复制测试用的新版本")
+            if tamper { try Data("changed".utf8).write(to: copy.appendingPathComponent("Contents/Resources/tampered.txt")) }
+            let dmg = root.appendingPathComponent(name + ".dmg")
+            try Updater.run("/usr/bin/hdiutil", ["create", "-quiet", "-srcfolder", source.path, "-volname", "HandyTranslate", "-format", "UDZO", dmg.path],
+                            failure: "无法生成测试用安装包")
+            return dmg
+        }
+        let discard: (URL) throws -> Void = { try files.moveItem(at: $0, to: discarded.appendingPathComponent(UUID().uuidString)) }
+        let good = try image("good", tamper: false)
+        let wrong = failureText { try Updater.install(image: good, version: [9, 9, 9], target: installed, requirementOf: app, discard: discard) }
+        try report.check(wrong.contains("与新版本不符") && files.fileExists(atPath: marker.path), "安装包里的版本与要安装的不符时不安装（\(wrong)）")
+        let bad = try image("bad", tamper: true)
+        let unsigned = failureText { try Updater.install(image: bad, version: version, target: installed, requirementOf: app, discard: discard) }
+        try report.check(unsigned.contains("签名") && files.fileExists(atPath: marker.path), "签名对不上的安装包不安装，原应用不动（\(unsigned)）")
+        try Updater.install(image: good, version: version, target: installed, requirementOf: app, discard: discard)
+        let moved = (try? files.contentsOfDirectory(at: discarded, includingPropertiesForKeys: nil)) ?? []
+        let staging = ((try? files.contentsOfDirectory(atPath: applications.path)) ?? []).filter { $0 != "HandyTranslate.app" }
+        try report.check(!files.fileExists(atPath: marker.path) && failureText { try Updater.verifySignature(installed, matching: app) }.isEmpty
+                         && moved.count == 1 && files.fileExists(atPath: moved[0].appendingPathComponent("Contents/old-marker").path) && staging.isEmpty,
+                         "从安装包换上签名一致的新版本，旧版本移走，不留中间文件")
     }
 }

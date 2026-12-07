@@ -23,10 +23,15 @@ public sealed class SettingsWindow : ShellWindow
     CancellationTokenSource? download;
     readonly CancellationTokenSource lifetime = new(); // Stops model list requests when the window closes.
     public AppSettings? Result { get; private set; }
+    /// <summary>A downloaded installer the About page asked to run; the window closes without saving.</summary>
+    public string? InstallRequested { get; private set; }
+    readonly UpdateController updates;
     /// <param name="unavailableKeys">Global shortcuts that could not be registered because another program holds them.</param>
     /// <param name="pauseShortcuts">Pauses the global shortcuts while a new one is recorded.</param>
-    public SettingsWindow(AppSettings current, IReadOnlyCollection<Hotkey>? unavailableKeys = null, Action<bool>? pauseShortcuts = null) : base("设置", dialog: true)
+    /// <param name="updates">The app's update state; without one (renders, checks) the About page keeps its own.</param>
+    public SettingsWindow(AppSettings current, IReadOnlyCollection<Hotkey>? unavailableKeys = null, Action<bool>? pauseShortcuts = null, UpdateController? updates = null) : base("设置", dialog: true)
     {
+        this.updates = updates ?? new UpdateController(new Updater(), Updater.CurrentVersion);
         this.unavailableKeys = unavailableKeys ?? Array.Empty<Hotkey>();
         this.pauseShortcuts = pauseShortcuts ?? (_ => { });
         draft = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(current)) ?? new();
@@ -55,6 +60,7 @@ public sealed class SettingsWindow : ShellWindow
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconTranslate, "翻译服务"), Content = Scroll(translations) });
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconScan, "图片识别"), Content = Scroll(BuildOcr()) });
         tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconSettings, "常规"), Content = Scroll(BuildGeneral()) });
+        tabs.Items.Add(new TabItem { Header = Theme.IconText(Theme.IconInfo, "关于"), Content = Scroll(BuildAbout()) });
         Closing += (_, _) => { download?.Cancel(); lifetime.Cancel(); };
     }
     internal void SelectVerificationTab(int index)
@@ -357,6 +363,52 @@ public sealed class SettingsWindow : ShellWindow
         });
         saveFields.Add(() => { draft.SaveHistory = history.IsChecked == true; draft.PrimaryLanguage = primary(); draft.SecondaryLanguage = secondary(); if (draft.PrimaryLanguage.Length == 0 || draft.SecondaryLanguage.Length == 0) throw new InvalidOperationException("请填写自定义语言名称"); if (draft.PrimaryLanguage == draft.SecondaryLanguage) throw new InvalidOperationException("主要语言和次要语言不能相同"); });
         return page;
+    }
+    UIElement BuildAbout()
+    {
+        var page = Page("关于");
+        var intro = new DockPanel();
+        var mark = Theme.Mark(56).With(m => { m.VerticalAlignment = VerticalAlignment.Top; m.Margin = new Thickness(0, 2, 18, 0); });
+        DockPanel.SetDock(mark, Dock.Left); intro.Children.Add(mark);
+        var text = new StackPanel();
+        text.Children.Add(Theme.Text(AppInfo.Name, 18, "Text", FontWeights.SemiBold));
+        text.Children.Add(Theme.Text("版本 " + updates.Current.ToString(3), 12.5, "TextMuted").With(t => t.Margin = new Thickness(0, 3, 0, 0)));
+        text.Children.Add(Theme.Text("选中文字按下快捷键就能翻译，支持多模型对照、截图翻译和本机文字识别。", 13, "Text").With(t => t.Margin = new Thickness(0, 10, 0, 0)));
+        var links = new WrapPanel { Margin = new Thickness(-9, 10, 0, 0) };
+        foreach (var (title, url) in AppInfo.Links)
+            links.Children.Add(Theme.TextButton(title, (_, _) => Open(url), "Ghost", Theme.IconOpen).With(b => { b.ToolTip = url.AbsoluteUri; b.Margin = new Thickness(0, 0, 4, 0); b.Padding = new Thickness(9, 0, 9, 0); }));
+        text.Children.Add(links);
+        intro.Children.Add(text);
+        page.Children.Add(Theme.Card(intro, new Thickness(20, 18, 20, 16), 12, shadow: false).With(c => c.Margin = new Thickness(0, 0, 0, 14)));
+
+        var section = Section(page, "更新", "检查 GitHub 上的最新版本。自动更新打开时，新版本下载并校验后，会在窗口隐藏到托盘、没有任务进行时自动安装并重新启动；设置、API Key 和历史都会保留。");
+        var auto = new CheckBox { Content = "自动更新", IsChecked = draft.AutoUpdate, Margin = new Thickness(0, 14, 0, 0) };
+        section.Children.Add(auto);
+        saveFields.Add(() => draft.AutoUpdate = auto.IsChecked == true);
+        var row = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var check = Theme.TextButton("检查更新", (_, _) => _ = updates.CheckAsync(), "Secondary", Theme.IconRefresh);
+        var install = Theme.TextButton("立即更新", (_, _) => { InstallRequested = updates.Installer; Close(); }, "Primary")
+            .With(b => { b.Margin = new Thickness(10, 0, 0, 0); b.ToolTip = "关闭随手译并安装新版本，完成后自动重新打开。未保存的设置更改不会保留。"; });
+        var status = Theme.Text("", 12.5, "TextMuted").With(t => { t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(14, 0, 0, 0); });
+        DockPanel.SetDock(check, Dock.Left); DockPanel.SetDock(install, Dock.Left);
+        row.Children.Add(check); row.Children.Add(install); row.Children.Add(status);
+        section.Children.Add(row);
+        void Refresh()
+        {
+            status.Text = updates.Status;
+            status.Ref(TextBlock.ForegroundProperty, updates.State == UpdateController.Phase.Failed ? "Danger" : "TextMuted");
+            check.IsEnabled = !updates.Busy && updates.State != UpdateController.Phase.Ready;
+            install.Visibility = updates.State == UpdateController.Phase.Ready ? Visibility.Visible : Visibility.Collapsed;
+        }
+        void Changed() => Dispatcher.InvokeAsync(Refresh);
+        updates.Changed += Changed;
+        Closed += (_, _) => updates.Changed -= Changed;
+        Refresh();
+        return page;
+    }
+    static void Open(Uri url)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); } catch (Exception) { }
     }
     static void ValidateEndpoint(string value, string name)
     {

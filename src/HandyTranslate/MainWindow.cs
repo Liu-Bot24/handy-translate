@@ -60,6 +60,18 @@ public sealed class MainWindow : ShellWindow
     int pendingSpeech;
     readonly DispatcherTimer idleCleanupTimer = new(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(30) };
     DispatcherOperation? idleCollection;
+    // Layout shared by the source card and the result cards.
+    const double CardRadius = 14, ScrollGutter = 16, ShadowRoom = 12;
+    readonly ScrollBar sourceBar = new() { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed, SmallChange = 24, Cursor = Cursors.Arrow };
+    Grid composerHost = null!, sourceArea = null!;
+    // Updates: checked a minute after start and then every few hours while AutoUpdate is on; a downloaded one is
+    // installed once the window is hidden and nothing is running, or right away from the About page.
+    internal UpdateController? Updates { get; private set; }
+    readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromMinutes(1) };
+    internal static readonly TimeSpan UpdateInterval = TimeSpan.FromHours(6);
+    bool justUpdated;
+    /// <summary>Starts the downloaded installer and exits; the installer starts the new version (in the tray when background).</summary>
+    internal Action<string, bool> LaunchInstaller { get; set; }
 
     public MainWindow(AppSettings settings) : this(settings, true) { }
     internal MainWindow(AppSettings settings, bool desktopIntegration) : base(AppInfo.Name, dialog: false)
@@ -145,14 +157,34 @@ public sealed class MainWindow : ShellWindow
         tools.Children.Add(ocrTool = Tool(Theme.IconScan, "截图 OCR", "", async (_, _) => await CaptureAsync(false)));
         tools.Children.Add(Tool(Theme.IconImage, "图片 OCR", "识别图片文件中的文字", async (_, _) => await OpenImageAsync()));
         composerGrid.Children.Add(progress); Grid.SetRow(progress, 2);
-        var composer = Theme.Card(composerGrid, new Thickness(0), 14);
-        DockPanel.SetDock(composer, Dock.Top); root.Children.Add(composer);
+        var composer = Theme.Card(composerGrid, new Thickness(0), CardRadius);
+        // The source's and the results' scroll bars share one column in the window margin, right of the cards:
+        // both cards keep the same width and neither bar sits inside a card.
+        var composerHost = new Grid { Margin = new Thickness(0, 0, -ScrollGutter, 0) };
+        composer.Margin = new Thickness(0, 0, ScrollGutter, 0);
+        composerHost.Children.Add(composer); composerHost.Children.Add(sourceBar);
+        DockPanel.SetDock(composerHost, Dock.Top); root.Children.Add(composerHost);
+        input.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        sourceView.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        sourceBar.Scroll += (_, e) => ActiveSource.ScrollToVerticalOffset(e.NewValue);
+        input.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => SyncSourceBar()));
+        sourceView.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => SyncSourceBar()));
+        sourceView.IsVisibleChanged += (_, _) => SyncSourceBar();
+        composerHost.SizeChanged += (_, _) => SyncSourceBar();
+        this.composerHost = composerHost; this.sourceArea = sourceArea;
 
         status.Margin = new Thickness(6, 10, 6, 4); status.TextTrimming = TextTrimming.CharacterEllipsis; status.TextWrapping = TextWrapping.NoWrap;
         DockPanel.SetDock(status, Dock.Top); root.Children.Add(status);
 
         var results = new Grid { Margin = new Thickness(0, 6, 0, 0) };
-        var scroll = new ScrollViewer { Content = cards, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 2, 0) };
+        // The list reaches into the window margin by the shadow's size on every side, so card shadows are drawn whole;
+        // the cards themselves line up with the source card, and the bar sits in the gutter beside them.
+        var scroll = new ScrollViewer { Content = cards, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Margin = new Thickness(-ShadowRoom, -ShadowRoom, -ScrollGutter, -ShadowRoom), Tag = new Thickness(0, ShadowRoom, 2, ShadowRoom) }.Styled("OverlayScroll");
+        cards.Margin = new Thickness(ShadowRoom, ShadowRoom, ScrollGutter, ShadowRoom);
+        // Cards cut off at the top or bottom edge fade out instead of ending in a hard straight line.
+        scroll.ScrollChanged += (_, _) => FadeEdges(scroll);
+        scroll.SizeChanged += (_, _) => FadeEdges(scroll);
         results.Children.Add(scroll);
         results.Children.Add(emptyState);
         ShowShortcutLabels();
@@ -170,8 +202,76 @@ public sealed class MainWindow : ShellWindow
         Closed += (_, _) => {
             quitting = true;
             ScheduleIdleCleanup();
+            updateTimer.Stop();
             try { StopSpeech(); } finally { active?.Cancel(); warmup?.Cancel(); hotkeys?.Dispose(); tray?.Dispose(); OcrEngine.Shutdown(); }
         };
+        LaunchInstaller = (installer, background) => { Updater.Install(installer, background); Quit(); };
+        updateTimer.Tick += (_, _) => UpdateTick();
+    }
+
+    void Quit() { quitting = true; Close(); Application.Current?.Shutdown(); }
+
+    /// <summary>The source editor, or its rendered Markdown while that is shown.</summary>
+    System.Windows.Controls.Primitives.TextBoxBase ActiveSource => sourceView.Visibility == Visibility.Visible ? sourceView : input;
+
+    /// <summary>The source's scroll bar sits beside the card, level with the text, and follows the visible view.</summary>
+    void SyncSourceBar()
+    {
+        var box = ActiveSource;
+        double viewport = box.ViewportHeight, extent = box.ExtentHeight;
+        bool needed = viewport > 0 && extent > viewport + 0.5 && sourceArea.Visibility == Visibility.Visible;
+        sourceBar.Visibility = needed ? Visibility.Visible : Visibility.Collapsed;
+        if (!needed) return;
+        sourceBar.Maximum = extent - viewport; sourceBar.ViewportSize = viewport; sourceBar.LargeChange = viewport; sourceBar.Value = box.VerticalOffset;
+        double top = box.TranslatePoint(new Point(0, 0), composerHost).Y;
+        sourceBar.Margin = new Thickness(0, top, 2, Math.Max(0, composerHost.ActualHeight - top - box.ActualHeight));
+    }
+
+    /// <summary>Fades the list's top edge once it is scrolled and its bottom edge while more follows.</summary>
+    static void FadeEdges(ScrollViewer scroll)
+    {
+        double height = scroll.ActualHeight, fade = ShadowRoom + 10;
+        bool top = scroll.VerticalOffset > 0.5, bottom = scroll.VerticalOffset < scroll.ScrollableHeight - 0.5;
+        if (height <= fade * 2 || (!top && !bottom)) { scroll.OpacityMask = null; return; }
+        var mask = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        mask.GradientStops.Add(new GradientStop(top ? Colors.Transparent : Colors.Black, 0));
+        mask.GradientStops.Add(new GradientStop(Colors.Black, fade / height));
+        mask.GradientStops.Add(new GradientStop(Colors.Black, 1 - fade / height));
+        mask.GradientStops.Add(new GradientStop(bottom ? Colors.Transparent : Colors.Black, 1));
+        mask.Freeze();
+        scroll.OpacityMask = mask;
+    }
+
+    /// <summary>Called by the app at start, not by renders or checks, so only the real app reaches GitHub.</summary>
+    /// <param name="updated">Started by the installer after an update: the tray says so once.</param>
+    internal void EnableUpdates(UpdateController updates, bool updated)
+    {
+        Updates = updates;
+        justUpdated = updated;
+        new Updater().RemoveOld(updates.Current);
+        updateTimer.Start();
+    }
+
+    /// <summary>Every minute: check when due, and install a downloaded update once nothing would be interrupted.</summary>
+    internal void UpdateTick()
+    {
+        if (Updates is not { } updates || !settings.AutoUpdate) return;
+        if (updates.State == UpdateController.Phase.Ready) {
+            if (updates.Installer is { } installer && CanInstallQuietly()) InstallUpdate(installer, background: true);
+            return;
+        }
+        if (!updates.Busy && (updates.LastChecked is not { } last || DateTime.Now - last >= UpdateInterval)) _ = updates.CheckAsync();
+    }
+
+    /// <summary>Hidden in the tray with no task, speech, menu or other window open.</summary>
+    internal bool CanInstallQuietly() =>
+        !quitting && !IsVisible && !busy && speechCancel == null && pendingSpeech == 0 && !trayMenuVisible && openHistory == null &&
+        !OwnedWindows.OfType<Window>().Any(window => window.IsVisible);
+
+    void InstallUpdate(string installer, bool background)
+    {
+        try { LaunchInstaller(installer, background); }
+        catch (Exception ex) { SetStatus("无法启动更新：" + ex.Message); }
     }
 
     /// <summary>Card header: marker and title on the left, icon controls on the right.</summary>
@@ -329,6 +429,7 @@ public sealed class MainWindow : ShellWindow
         using (var iconStream = Theme.IconStream())
             tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(iconStream, Forms.SystemInformation.SmallIconSize), Text = AppInfo.Name, Visible = true };
         tray.ContextMenuStrip = BuildTrayMenu(); tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowApp);
+        if (justUpdated) tray.ShowBalloonTip(5000, AppInfo.Name, $"已更新到 {Updater.CurrentVersion.ToString(3)}", Forms.ToolTipIcon.Info);
         _ = WarmUpOcrAsync();
     }
     /// <summary>Registers the shortcuts in the current settings, replacing any registered before.</summary>
@@ -351,7 +452,7 @@ public sealed class MainWindow : ShellWindow
         menu.Items.Add(TrayMenuStyle.Item("截图 OCR", Label(Hotkey.CaptureOcr), () => Dispatcher.InvokeAsync(async () => await CaptureAsync(false))));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(TrayMenuStyle.Item("设置", null, () => Dispatcher.Invoke(ShowSettings)));
-        menu.Items.Add(TrayMenuStyle.Item("退出", null, () => Dispatcher.Invoke(() => { quitting = true; Close(); Application.Current.Shutdown(); })));
+        menu.Items.Add(TrayMenuStyle.Item("退出", null, () => Dispatcher.Invoke(Quit)));
         menu.VisibleChanged += (_, _) => {
             trayMenuVisible = menu.Visible;
             ScheduleIdleCleanup();
@@ -780,7 +881,7 @@ public sealed class MainWindow : ShellWindow
         var fold = new Collapsible(content, CollapsedResultHeight);
         panel.Children.Add(fold);
         header.Background = System.Windows.Media.Brushes.Transparent;
-        card = Theme.Card(panel, new Thickness(18, 14, 18, 16), 12, shadow: !failed);
+        card = Theme.Card(panel, new Thickness(18, 14, 18, 16), CardRadius, shadow: !failed);
         if (failed && card is Border border) border.Ref(Border.BackgroundProperty, "DangerSoft").Ref(Border.BorderBrushProperty, "DangerStroke");
         if (failed && item != null) {
             // Clicking anywhere on a failed translation asks that service again.
@@ -834,7 +935,7 @@ public sealed class MainWindow : ShellWindow
         DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
         live.Body = Theme.Text(text, 15.5, "Text").With(t => t.TextWrapping = TextWrapping.Wrap);
         panel.Children.Add(live.Body);
-        live.Card = Theme.Card(panel, new Thickness(18, 14, 18, 16), 12);
+        live.Card = Theme.Card(panel, new Thickness(18, 14, 18, 16), CardRadius);
         live.Card.Margin = new Thickness(0, 0, 0, 12);
         if (position is int at && at >= 0 && at <= cards.Children.Count) cards.Children.Insert(at, live.Card); else cards.Children.Add(live.Card);
         emptyState.Visibility = Visibility.Collapsed;
@@ -969,9 +1070,11 @@ public sealed class MainWindow : ShellWindow
         if (OwnedWindows.OfType<SettingsWindow>().FirstOrDefault() is { } open) { open.Activate(); return; }
         // Shortcuts pause while one is recorded, or pressing it would run it instead.
         var window = new SettingsWindow(settings, hotkeys?.Failed,
-            paused => { if (paused) { hotkeys?.Dispose(); hotkeys = null; } else if (tray != null) RegisterHotkeys(report: false); }) { Owner = this };
+            paused => { if (paused) { hotkeys?.Dispose(); hotkeys = null; } else if (tray != null) RegisterHotkeys(report: false); }, Updates) { Owner = this };
         try {
-            if (window.ShowDialog() == true && window.Result != null) {
+            bool saved = window.ShowDialog() == true;
+            if (window.InstallRequested is { } installer) { InstallUpdate(installer, background: false); return; }
+            if (saved && window.Result != null) {
                 bool shortcutsChanged = System.Text.Json.JsonSerializer.Serialize(window.Result.Shortcuts) != System.Text.Json.JsonSerializer.Serialize(settings.Shortcuts);
                 settings = window.Result;
                 UpdateModelPicker();

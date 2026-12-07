@@ -40,6 +40,7 @@ struct SettingsView: View {
                     tabButton(0, "翻译服务", "character.bubble", p)
                     tabButton(1, "图片识别", "photo", p)
                     tabButton(2, "常规", "gearshape", p)
+                    tabButton(3, "关于", "info.circle", p)
                 }
                 .frame(width: 164).padding(.horizontal, 12).padding(.top, chrome.height + 8)
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -56,7 +57,8 @@ struct SettingsView: View {
                         switch tab {
                         case 0: services(p)
                         case 1: ocr(p)
-                        default: general(p)
+                        case 2: general(p)
+                        default: about(p)
                         }
                     }
                     .frame(maxWidth: 760, alignment: .leading)
@@ -264,6 +266,33 @@ struct SettingsView: View {
         }.font(.ht(13)).frame(height: 34)
     }
 
+    private func about(_ p: Palette) -> some View {
+        Group {
+            title("关于", nil, p)
+            HStack(alignment: .top, spacing: 18) {
+                BrandMark(size: 56).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("随手译").font(.ht(18, heading: true))
+                    Text("版本 " + Updater.text(app.updates.current)).font(.ht(12.5)).foregroundStyle(p.muted).padding(.top, 3)
+                    Text("选中文字按下快捷键就能翻译，支持多模型对照、截图翻译和本机文字识别。")
+                        .font(.ht(13)).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
+                    HStack(spacing: 4) {
+                        ForEach(Updater.links.indices, id: \.self) { index in
+                            let (name, url) = Updater.links[index]
+                            TextButton(title: name, icon: "arrow.up.right.square", height: 30) { NSWorkspace.shared.open(url) }
+                                .help(url.absoluteString)
+                        }
+                    }.padding(.top, 10).padding(.leading, -10)
+                }
+            }
+            .padding(20).frame(maxWidth: .infinity, alignment: .leading).card(p)
+            section("更新", note: "检查 GitHub 上的最新版本。自动更新打开时，新版本下载并校验后，会在窗口都关闭、没有任务进行时自动安装，并在菜单栏重新启动；设置、API Key 和历史都会保留。", p) {
+                Toggle("自动更新", isOn: $draft.AutoUpdate)
+                UpdateControls(updates: app.updates, install: { app.installUpdate() })
+            }
+        }
+    }
+
     private func field(_ name: String, _ value: Binding<String>, _ hint: String, _ p: Palette) -> some View {
         label(name, p) { SettingsTextField(value: value, hint: hint, name: name) }
     }
@@ -446,6 +475,27 @@ private struct ModelField: View {
             } catch {
                 if !Task.isCancelled { status = error.localizedDescription }
             }
+        }
+    }
+}
+
+/// Check and install buttons with the update status; follows the shared update state while the page is open.
+private struct UpdateControls: View {
+    @ObservedObject var updates: UpdateState
+    let install: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let p = Palette(scheme)
+        HStack(spacing: 10) {
+            TextButton(title: "检查更新", icon: "arrow.clockwise", kind: .outline) { updates.check() }
+                .disabled(updates.busy || updates.phase == .ready)
+            if updates.phase == .ready {
+                TextButton(title: "立即更新", kind: .primary, action: install)
+                    .help("关闭随手译并安装新版本，完成后自动重新打开。未保存的设置更改不会保留。")
+            }
+            Text(updates.status).font(.ht(12.5)).foregroundStyle(updates.phase == .failed ? p.danger : p.muted)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

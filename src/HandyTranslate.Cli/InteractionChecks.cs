@@ -174,6 +174,69 @@ internal static class InteractionChecks
         } finally { window.Close(); }
     }
     // The popup menus need a real window, so this one is shown off-screen.
+    /// <summary>
+    /// A downloaded update installs by itself only while the window is hidden and idle; the About page shows the
+    /// version and links, checks on request and hands a ready installer to the main window.
+    /// </summary>
+    static async Task CheckUpdates()
+    {
+        var installer = System.Text.Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("pretend installer ", 5000)));
+        using var feed = new UpdateChecks.Feed();
+        feed.Routes["/latest"] = (200, System.Text.Encoding.UTF8.GetBytes(UpdateChecks.Release("v9.0.0", feed.Url("/setup.exe"), installer)));
+        feed.Routes["/setup.exe"] = (200, installer);
+        var folder = Directory.CreateTempSubdirectory("HandyTranslate-update-ui-").FullName;
+        var settings = new AppSettings { SaveHistory = false };
+        var window = new MainWindow(settings, desktopIntegration: false) { Left = -4000, Top = 0, Width = 900, Height = 700 };
+        window.SaveSettings = _ => { };
+        var launched = new List<(string Path, bool Background)>();
+        window.LaunchInstaller = (path, background) => launched.Add((path, background));
+        try {
+            var updates = new UpdateController(new Updater(feed.Url("/latest"), folder), Updater.CurrentVersion);
+            window.EnableUpdates(updates, updated: false);
+            window.Show();
+            window.UpdateTick();
+            await Until(() => !updates.Busy && updates.State != UpdateController.Phase.Idle);
+            Check(updates.State == UpdateController.Phase.Ready && feed.Requests == 2, "the first tick checks GitHub and downloads a newer release");
+            window.UpdateTick();
+            Check(launched.Count == 0, "a downloaded update waits while the window is open");
+            window.Hide();
+            settings.AutoUpdate = false; window.UpdateTick();
+            Check(launched.Count == 0, "with automatic updates off nothing is installed");
+            settings.AutoUpdate = true; window.UpdateTick();
+            Check(launched.Count == 1 && launched[0].Background && File.ReadAllBytes(launched[0].Path).SequenceEqual(installer),
+                "once hidden and idle, the verified installer runs and the app comes back in the tray");
+
+            // The About page: version, links and the update controls.
+            var about = new SettingsWindow(settings, updates: updates);
+            about.SelectVerificationTab(3);
+            var texts = Find<TextBlock>(about).Select(t => t.Text).ToList();
+            var buttons = Find<Button>(about).ToList();
+            string Label(Button b) => b.Content is StackPanel p ? Find<TextBlock>(p).Last().Text : b.Content as string ?? "";
+            Check(texts.Contains("版本 " + Updater.CurrentVersion.ToString(3)) && AppInfo.Links.All(link => buttons.Any(b => Label(b) == link.Title && Equals(b.ToolTip, link.Url.AbsoluteUri))),
+                "the About page shows the version and the GitHub, X, Zhihu and tools links");
+            var installNow = buttons.Single(b => Label(b) == "立即更新");
+            var checkNow = buttons.Single(b => Label(b) == "检查更新");
+            Check(installNow.Visibility == Visibility.Visible && !checkNow.IsEnabled && texts.Contains("新版本 9.0.0 已下载"), "a ready update shows its version and an install button");
+            var autoBox = Find<CheckBox>(about).Single(c => Equals(c.Content, "自动更新"));
+            Check(autoBox.IsChecked == true, "automatic updates are on by default");
+            about.Show();
+            Click(installNow);
+            Check(about.InstallRequested == updates.Installer && !about.IsVisible, "install from the About page closes settings and hands over the installer");
+
+            feed.Routes["/latest"] = (500, Array.Empty<byte>());
+            var failing = new UpdateController(new Updater(feed.Url("/latest"), folder), Updater.CurrentVersion);
+            var page = new SettingsWindow(settings, updates: failing);
+            var check = Find<Button>(page).Single(b => Label(b) == "检查更新");
+            Click(check);
+            await Until(() => failing.State == UpdateController.Phase.Failed);
+            await Until(() => Find<TextBlock>(page).Any(t => t.Text == "检查更新失败：GitHub 返回 HTTP 500"));
+            Check(check.IsEnabled && Find<Button>(page).Single(b => Label(b) == "立即更新").Visibility == Visibility.Collapsed, "a failed check says why and can be tried again");
+            page.Close();
+        } finally {
+            window.Close();
+            Directory.Delete(folder, recursive: true);
+        }
+    }
     static async Task CheckModelPicker()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
@@ -743,6 +806,7 @@ internal static class InteractionChecks
         await CheckFailedRetry();
         await CheckLiveStreaming();
         await CheckModelPicker();
+        await CheckUpdates();
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();
         CheckHistoryView();

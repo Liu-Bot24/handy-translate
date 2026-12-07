@@ -23,6 +23,13 @@ public sealed class TranslationService
 public static class AppInfo
 {
     public const string Name = "随手译"; // Named 译取 up to 1.0.3.
+    /// <summary>Links on the About page.</summary>
+    public static readonly (string Title, Uri Url)[] Links = {
+        ("GitHub", new Uri("https://github.com/Liu-Bot24/handy-translate")),
+        ("X", new Uri("https://x.com/liu_9982")),
+        ("知乎", new Uri("https://www.zhihu.com/people/liuqi9982")),
+        ("更多工具", new Uri("https://blog.liu-qi.cn/tools/"))
+    };
 }
 
 /// <summary>
@@ -65,6 +72,8 @@ public sealed class AppSettings
     public bool MarkdownResults { get; set; } // Translation results and history.
     public string HistoryView { get; set; } = HistoryViews.Both;
     public ShortcutSettings Shortcuts { get; set; } = new();
+    /// <summary>Check GitHub for new releases and install them while the window is hidden. Missing in older files, so on.</summary>
+    public bool AutoUpdate { get; set; } = true;
 
     /// <summary>The services a translation asks: enabled in settings and ticked in the model picker.</summary>
     public List<TranslationService> TranslatingServices() => Services.Where(s => s.Enabled && s.Selected).ToList();

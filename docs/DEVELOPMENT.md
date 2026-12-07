@@ -20,8 +20,8 @@
 
 | 参数 | 内容 |
 | --- | --- |
-| `--self-test` | 配置校验、目标语言、接口地址规则、密钥加密，以及一次本机回环 HTTP 翻译请求 |
-| `--interaction-test` | 实际执行界面点击：剪贴板文字与图片翻译、清除、朗读启停、Markdown 开关 |
+| `--self-test` | 配置校验、目标语言、接口地址规则、密钥加密，一次本机回环 HTTP 翻译请求，以及更新的版本识别、下载与 SHA-256 校验（本机回环更新源） |
+| `--interaction-test` | 实际执行界面点击：剪贴板文字与图片翻译、清除、朗读启停、Markdown 开关，以及自动更新何时安装和关于页 |
 | `--runtime-test [目录]` | RapidOCR 组件的校验、取消、下载、验证与复用（首次会下载约 128 MB） |
 | `--render-ui <目录>` | 使用示例数据离屏渲染各窗口的浅色、深色截图 |
 
@@ -37,6 +37,7 @@
 | `src/HandyTranslate/RapidOcrRuntime.cs`、`Assets/rapidocr-runtime.json` | RapidOCR 组件的下载清单（固定地址、大小与哈希）和安装 |
 | `src/HandyTranslate/NativeDesktop.cs`、`CaptureOverlay.cs` | 全局快捷键、读取选中文字、框选截图 |
 | `src/HandyTranslate/MarkdownView.cs`、`Speech.cs` | Markdown 渲染、朗读 |
+| `src/HandyTranslate/Updater.cs` | 检查 GitHub 最新版本、下载并校验安装包、静默安装后重新启动 |
 | `src/HandyTranslate.Cli/` | 开发检查 |
 | `installer/` | Inno Setup 脚本与简体中文界面文本 |
 | `scripts/make_icon.py` | 生成 `Assets/HandyTranslate.ico` |

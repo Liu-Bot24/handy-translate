@@ -89,6 +89,10 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     var applyShortcuts: () -> Void = {}
     /// Pauses the global shortcuts while a new one is being recorded.
     var pauseShortcuts: (Bool) -> Void = { _ in }
+    /// Update checks shared by the scheduled checks and the About page.
+    let updates: UpdateState
+    /// Installs the downloaded update now and opens the new version.
+    var installUpdate: () -> Void = {}
     private var operation: Task<Void, Never>?
     private var speech: AVSpeechSynthesizer?
     private var utterance: AVSpeechUtterance?
@@ -98,10 +102,11 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var savedRun: String?
     private var unusedKeys = Set<String>()
 
-    init(settings: Settings = Settings(), store: DataStore? = nil, chat: ChatAPI = ChatAPI()) {
+    init(settings: Settings = Settings(), store: DataStore? = nil, chat: ChatAPI = ChatAPI(), updates: UpdateState? = nil) {
         self.settings = settings
         self.store = store
         self.chat = chat
+        self.updates = updates ?? UpdateState()
         super.init()
     }
 

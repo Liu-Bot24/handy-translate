@@ -7,6 +7,10 @@ struct MainView: View {
     @ViewState private var editingMarkdown = false
     var fixture = false
     private var keys: ShortcutSettings { app.settings.Shortcuts }
+    /// The window margin right of the cards, where both scroll bars sit.
+    static let gutter: CGFloat = 20
+    /// Every card has the same corners.
+    static let cardRadius: CGFloat = 14
 
     var body: some View {
         let p = Palette(scheme)
@@ -30,12 +34,22 @@ struct MainView: View {
                 let visible = app.cards.filter { !$0.dismissed }
                 if visible.isEmpty { empty(p) }
                 else {
-                    SlimScrollView {
+                    // The list starts 10 points above its first card so that card's shadow is drawn whole, and cards
+                    // scrolled past either edge fade out instead of ending in a hard line.
+                    SlimScrollView(trailingInset: 0) {
                         LazyVStack(spacing: 12) {
                             ForEach(visible) { card in resultCard(card, p) }
                         }
-                        .padding(.horizontal, 20).padding(.top, 2).padding(.bottom, 14)
+                        .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 18)
                     }
+                    .mask {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10)
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 10)
+                        }
+                    }
+                    .padding(.top, -10)
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -92,20 +106,22 @@ struct MainView: View {
                 BusyIndicator(fixture: fixture).frame(height: 2).padding(.horizontal, 12)
             }
         }
-        .card(p, radius: 14, shadow: true)
+        .card(p, radius: Self.cardRadius, shadow: true)
         .padding(.horizontal, 20)
     }
 
     @ViewBuilder
     private func sourceArea(_ p: Palette) -> some View {
+        // The source reaches past the card's right edge into the window margin, where its scroll bar lines up with
+        // the results' scroll bar; the text itself keeps to the card.
         if app.settings.MarkdownSource && !app.source.isEmpty && !editingMarkdown {
             ViewThatFits(in: .vertical) {
-                MarkdownContent(text: app.source).fixedSize(horizontal: false, vertical: true)
-                SlimScrollView { MarkdownContent(text: app.source) }.frame(height: 210)
+                MarkdownContent(text: app.source).fixedSize(horizontal: false, vertical: true).padding(.trailing, 22 + Self.gutter)
+                SlimScrollView(trailingInset: 0) { MarkdownContent(text: app.source).padding(.trailing, 22 + Self.gutter) }.frame(height: 210)
             }
             .frame(maxHeight: 210, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 22)
+            .padding(.leading, 22).padding(.trailing, -Self.gutter)
             .frame(minHeight: 108, alignment: .topLeading)
             .contentShape(Rectangle())
             .onTapGesture { editingMarkdown = true }
@@ -117,12 +133,12 @@ struct MainView: View {
                 }
                 if fixture {
                     Text(app.source).font(.ht(15)).lineSpacing(2)
-                        .padding(.leading, 4).padding(.top, 2)
+                        .padding(.leading, 4).padding(.top, 2).padding(.trailing, 20 + Self.gutter)
                 } else {
                     TextEditor(text: $app.source)
                         .font(.ht(15))
                         .scrollContentBackground(.hidden)
-                        .background(SlimScrollBars())
+                        .background(SlimScrollBars(trailingInset: 20 + Self.gutter))
                         .focused($editorFocused)
                         .disabled(app.busy)
                         .accessibilityLabel("原文")
@@ -131,7 +147,7 @@ struct MainView: View {
                         }
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.leading, 20).padding(.trailing, -Self.gutter)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .frame(height: 108, alignment: .topLeading)
         }
@@ -241,8 +257,8 @@ struct MainView: View {
         }
         .padding(.leading, 18).padding(.trailing, 13).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(p, radius: 12, shadow: !failed, failed: failed)
-        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .card(p, radius: Self.cardRadius, shadow: !failed, failed: failed)
+        .contentShape(RoundedRectangle(cornerRadius: Self.cardRadius))
         .onTapGesture { if retryable { app.retry(card.id) } }
         .pointCursor(retryable && !app.busy)
         .help(retryable ? "点击重试" : "")

@@ -76,10 +76,18 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\HandyTranslate.exe"; Description: "{cm:LaunchProgram,{#AppDisplayName}}"; Flags: nowait postinstall skipifsilent
+; The app's updater runs setup silently with /RELAUNCH=1 (show the window) or /RELAUNCH=2 (stay in the tray).
+Filename: "{app}\HandyTranslate.exe"; Parameters: "--updated"; Flags: nowait; Check: RelaunchAfterUpdate('1')
+Filename: "{app}\HandyTranslate.exe"; Parameters: "--updated --background"; Flags: nowait; Check: RelaunchAfterUpdate('2')
 
 [Code]
 var
   LegacyDir: String;
+
+function RelaunchAfterUpdate(Mode: String): Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = Mode;
+end;
 
 // The tray app hides instead of closing, so copies are stopped by name, only when they run from Dir.
 procedure StopRunningFrom(const ProcessName, Dir: String);

@@ -298,12 +298,23 @@ struct WindowDragArea: NSViewRepresentable {
 struct SlimScrollBars: NSViewRepresentable {
     /// Inside the content of a ScrollView (see SlimScrollView), or beside the scroll view of a TextEditor.
     var inContent = false
+    /// When set, room kept free at the right of the content whatever the scroll bar style, with the scroll bar at the
+    /// scroll view's right edge over it (see fit). A text view that reaches past its card uses this to keep the text in
+    /// the card while its scroll bar sits in the window margin, in line with the results' scroll bar.
+    var trailingInset: CGFloat? = nil
+    /// With trailingInset: told the width a SwiftUI ScrollView takes from its content for a legacy scroll bar, which
+    /// SlimScrollView then adds to its own width so its content keeps the width it has with overlay scroll bars.
+    var widen: ((CGFloat) -> Void)? = nil
 
     func makeNSView(context: Context) -> Finder { Finder() }
-    func updateNSView(_ nsView: Finder, context: Context) { nsView.inContent = inContent; nsView.apply() }
+    func updateNSView(_ nsView: Finder, context: Context) {
+        nsView.inContent = inContent; nsView.trailingInset = trailingInset; nsView.widen = widen; nsView.apply()
+    }
 
     final class Finder: NSView {
         var inContent = false
+        var trailingInset: CGFloat?
+        var widen: ((CGFloat) -> Void)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -314,7 +325,7 @@ struct SlimScrollBars: NSViewRepresentable {
         func apply() {
             Task { @MainActor [weak self] in
                 if self?.inContent == true {
-                    if let view = self?.enclosingScrollView { SlimScrollBars.configure(view) }
+                    if let view = self?.enclosingScrollView { SlimScrollBars.configure(view, trailingInset: self?.trailingInset, widen: self?.widen) }
                     return
                 }
                 var node = self?.superview
@@ -322,7 +333,8 @@ struct SlimScrollBars: NSViewRepresentable {
                     guard let current = node else { return }
                     let found = SlimScrollBars.scrollViews(in: current)
                     if !found.isEmpty {
-                        found.forEach(SlimScrollBars.configure)
+                        let inset = self?.trailingInset
+                        found.forEach { SlimScrollBars.configure($0, trailingInset: inset) }
                         return
                     }
                     node = current.superview
@@ -336,8 +348,12 @@ struct SlimScrollBars: NSViewRepresentable {
         return (view as? NSScrollView).map { [$0] + nested } ?? nested
     }
 
-    static func configure(_ view: NSScrollView) {
+    static func configure(_ view: NSScrollView, trailingInset: CGFloat? = nil, widen: ((CGFloat) -> Void)? = nil) {
         var changed = false
+        if let trailingInset {
+            Fitter.attach(to: view, inset: trailingInset, widen: widen)
+            changed = fit(view, trailingInset, widened: widen != nil) || changed
+        }
         if view.hasVerticalScroller, !(view.verticalScroller is Scroller) {
             view.verticalScroller = Scroller(replacing: view.verticalScroller, frame: NSRect(x: 0, y: 0, width: 15, height: 100))
             changed = true
@@ -350,8 +366,108 @@ struct SlimScrollBars: NSViewRepresentable {
         if changed { view.tile(); view.reflectScrolledClipView(view.contentView) }
     }
 
+    /// Keeps `inset` points free at the right of the content whatever the scroll bar style, with the vertical scroll
+    /// bar at the scroll view's right edge, drawn over that free room instead of taking width from the content (a
+    /// legacy scroll bar otherwise would, and only while it shows). Content with its own right margin uses 0.
+    @discardableResult
+    static func fit(_ view: NSScrollView, _ inset: CGFloat, widened: Bool) -> Bool {
+        var changed = false
+        if view.hasVerticalScroller, !(view.verticalScroller is GutterScroller) {
+            view.verticalScroller = GutterScroller(replacing: view.verticalScroller, frame: NSRect(x: 0, y: 0, width: 15, height: 100))
+            changed = true
+        }
+        // A content inset moves the scroll bar in by as much; the scroller inset puts it back at the edge, or as far in
+        // from it as the scroll view was widened past it.
+        let bar = -inset + (widened ? kept(view, inset) : 0)
+        if view.contentInsets.right != inset || view.scrollerInsets.right != bar || view.automaticallyAdjustsContentInsets {
+            view.automaticallyAdjustsContentInsets = false
+            view.contentInsets = NSEdgeInsets(top: view.contentInsets.top, left: 0, bottom: view.contentInsets.bottom, right: inset)
+            view.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: bar)
+            changed = true
+        }
+        return changed
+    }
+
+    /// The width the scroll view's owner keeps from its document beyond the content inset: a SwiftUI ScrollView's room
+    /// for a legacy scroll bar.
+    static func kept(_ view: NSScrollView, _ inset: CGFloat) -> CGFloat {
+        guard let document = view.documentView else { return 0 }
+        return max(0, (view.bounds.width - document.frame.width - inset).rounded())
+    }
+
+    @MainActor private final class Fitter: NSObject {
+        nonisolated(unsafe) private static var key: UInt8 = 0
+        weak var view: NSScrollView?
+        var inset: CGFloat = 0
+        var widen: ((CGFloat) -> Void)?
+        private var widened: CGFloat = 0
+        private var watch: NSKeyValueObservation?
+        private var pending = false
+
+        static func attach(to view: NSScrollView, inset: CGFloat, widen: ((CGFloat) -> Void)?) {
+            if let existing = objc_getAssociatedObject(view, &key) as? Fitter {
+                existing.inset = inset; existing.widen = widen; existing.schedule(); return
+            }
+            let fitter = Fitter()
+            fitter.view = view
+            fitter.inset = inset
+            fitter.widen = widen
+            if let document = view.documentView, widen != nil {
+                // SwiftUI sizes the document as the scroll bar style, the window and the scroll view's width change.
+                document.postsFrameChangedNotifications = true
+                NotificationCenter.default.addObserver(fitter, selector: #selector(changed), name: NSView.frameDidChangeNotification, object: document)
+            }
+            NotificationCenter.default.addObserver(fitter, selector: #selector(changed), name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+            // SwiftUI resets the scroller inset of a TextEditor's scroll view as it updates it.
+            fitter.watch = view.observe(\.scrollerInsets) { [weak fitter] _, _ in
+                MainActor.assumeIsolated { fitter?.schedule() }
+            }
+            objc_setAssociatedObject(view, &key, fitter, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            fitter.schedule()
+        }
+
+        @objc private func changed(_ note: Notification) { schedule() }
+
+        /// Refits after the current update, once, however many changes it made.
+        func schedule() {
+            guard !pending else { return }
+            pending = true
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pending = false
+                    guard let view = self.view else { return }
+                    if let widen = self.widen {
+                        let kept = SlimScrollBars.kept(view, self.inset)
+                        if kept != self.widened { self.widened = kept; widen(kept) }
+                    }
+                    if SlimScrollBars.fit(view, self.inset, widened: self.widen != nil) { view.tile(); view.reflectScrolledClipView(view.contentView) }
+                }
+            }
+        }
+    }
+
+    /// A legacy scroll bar that the scroll view lays out as taking no width, then draws at its usual width over the
+    /// right edge of the content.
+    final class GutterScroller: Scroller {
+        override class func scrollerWidth(for controlSize: NSControl.ControlSize, scrollerStyle: NSScroller.Style) -> CGFloat {
+            scrollerStyle == .legacy ? 0 : super.scrollerWidth(for: controlSize, scrollerStyle: scrollerStyle)
+        }
+
+        override var frame: NSRect {
+            get { super.frame }
+            set {
+                var rect = newValue
+                if scrollerStyle == .legacy {
+                    let width = Scroller.scrollerWidth(for: controlSize, scrollerStyle: .legacy)
+                    if rect.width < width { rect.origin.x = rect.maxX - width; rect.size.width = width }
+                }
+                super.frame = rect
+            }
+        }
+    }
     /// Draws no track with legacy scroll bars; overlay scroll bars keep the system look.
-    final class Scroller: NSScroller {
+    class Scroller: NSScroller {
         override class var isCompatibleWithOverlayScrollers: Bool { true }
 
         convenience init(replacing old: NSScroller?, frame: NSRect) {
@@ -368,15 +484,25 @@ struct SlimScrollBars: NSViewRepresentable {
 /// A ScrollView whose scroll bars are SlimScrollBars. The content is a single view.
 struct SlimScrollView<Content: View>: View {
     var axes: Axis.Set = .vertical
+    /// See SlimScrollBars.trailingInset; 0 for content that keeps its own right margin for the scroll bar.
+    var trailingInset: CGFloat? = nil
     @ViewBuilder var content: Content
+    @ViewState private var widened: CGFloat = 0
 
-    init(_ axes: Axis.Set = .vertical, @ViewBuilder content: () -> Content) {
+    init(_ axes: Axis.Set = .vertical, trailingInset: CGFloat? = nil, @ViewBuilder content: () -> Content) {
         self.axes = axes
+        self.trailingInset = trailingInset
         self.content = content()
     }
 
     var body: some View {
-        ScrollView(axes) { content.background(SlimScrollBars(inContent: true)) }
+        // With a legacy scroll bar the scroll view reaches past its slot by the bar's width, so its content keeps its
+        // width and the bar, drawn back inside the slot, covers only the content's own right margin.
+        ScrollView(axes) {
+            content.background(SlimScrollBars(inContent: true, trailingInset: trailingInset,
+                                              widen: trailingInset == nil ? nil : { widened = $0 }))
+        }
+        .padding(.trailing, -widened)
     }
 }
 

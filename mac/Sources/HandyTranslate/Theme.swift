@@ -26,6 +26,7 @@ struct Palette {
     var dangerSoft: Color { pair(0xFDEEEE, 0x3A2326) }
     var dangerStroke: Color { pair(0xF4CACA, 0x5A3034) }
     var star: Color { pair(0xE8A317, 0xF2B63C) }
+    var warning: Color { pair(0xA8650A, 0xE8AE4E) }
 
     private func pair(_ light: UInt32, _ dark: UInt32) -> Color { Self.rgb(self.dark ? dark : light) }
 

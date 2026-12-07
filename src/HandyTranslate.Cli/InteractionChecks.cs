@@ -173,6 +173,81 @@ internal static class InteractionChecks
             await stalled;
         } finally { window.Close(); }
     }
+    // The popup menus need a real window, so this one is shown off-screen.
+    static async Task CheckModelPicker()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
+        string endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/chat/completions";
+        string historyFile = Path.Combine(Path.GetTempPath(), "HandyTranslate-picker-" + Guid.NewGuid().ToString("N") + ".json");
+        var previousPath = HistoryStore.PathOverride; HistoryStore.PathOverride = historyFile;
+        var settings = new AppSettings { SaveHistory = true, Services = new() {
+            new() { Name = "甲", Endpoint = endpoint, Model = "a" }, new() { Name = "乙", Endpoint = endpoint, Model = "b", Selected = false },
+            new() { Name = "丙", Endpoint = endpoint, Model = "c" }, new() { Name = "丁", Endpoint = endpoint, Model = "d", Enabled = false }
+        } };
+        var window = new MainWindow(settings, desktopIntegration: false) { Left = -4000, Top = 0, Width = 900, Height = 700 };
+        int saves = 0; window.SaveSettings = _ => saves++;
+        try {
+            window.Show();
+            var picker = Field<Button>(window, "modelPicker");
+            var label = Field<TextBlock>(window, "modelPickerLabel");
+            var menu = Field<Popup>(window, "menu");
+            var cards = Field<StackPanel>(window, "cards");
+            var status = Field<TextBlock>(window, "status");
+            Button Row(string name) => Find<Button>(menu.Child).Single(b => (string)b.GetValue(System.Windows.Automation.AutomationProperties.NameProperty) == name);
+            IEnumerable<string> Rows() => Find<Button>(menu.Child).Select(b => (string)b.GetValue(System.Windows.Automation.AutomationProperties.NameProperty)).Where(n => n.Length > 0);
+            string? CardText() => cards.Children.Count == 1 ? Find<TextBox>(cards.Children[0]).Select(t => t.Text).FirstOrDefault() : null;
+            Check(label.Text == "2 个模型" && Equals(picker.ToolTip, "参与翻译：甲、丙"), "the title bar shows how many services translate and names them");
+
+            Click(picker);
+            Check(menu.IsOpen && Rows().SequenceEqual(new[] { "甲", "乙", "丙" }), "the model list shows every enabled service and none that is turned off in settings");
+            Click(Row("乙"));
+            Check(menu.IsOpen && settings.Services[1].Selected && label.Text == "3 个模型" && saves == 1, "ticking a service keeps the list open and saves the choice");
+            Click(Row("甲")); Click(Row("丙"));
+            Check(label.Text == "乙" && settings.TranslatingServices().Single().Name == "乙", "with one service ticked the title bar shows its name");
+            Click(Row("乙"));
+            Check(settings.Services[1].Selected && Find<TextBlock>(menu.Child).Any(t => t.Text == "至少保留一个参与翻译的模型" && t.Visibility == Visibility.Visible),
+                "the last ticked service cannot be unticked");
+            menu.IsOpen = false;
+
+            Field<TextBox>(window, "input").Text = "Switch me";
+            (int, string, string) Answer(JsonElement r) => r.GetProperty("model").GetString() switch {
+                "a" => (504, "application/json", "{}"),
+                "b" => (200, "text/event-stream", LoopbackChat.Events("乙译文")),
+                _ => (200, "text/event-stream", LoopbackChat.Events("丙译文")) };
+            var asked = LoopbackChat.RespondWithAsync(listener, Answer);
+            Click(Field<Button>(window, "translate"));
+            Check((await asked).GetProperty("model").GetString() == "b", "a translation asks only the ticked service");
+            await Until(() => !Field<bool>(window, "busy"));
+            await Task.Delay(200);
+            Check(!listener.Pending() && CardText() == "乙译文", "and shows its one result");
+
+            var switcher = Find<Button>(cards.Children[0]).Single(b => Equals(b.ToolTip, "换个模型重译"));
+            Click(switcher);
+            Check(menu.IsOpen && Rows().SequenceEqual(new[] { "甲", "丙" }), "a result's other-model list offers the other enabled services");
+            asked = LoopbackChat.RespondWithAsync(listener, Answer);
+            Click(Find<Button>(menu.Child).Single(b => Equals(b.ToolTip, "c")));
+            var request = await asked; await Until(() => !Field<bool>(window, "busy"));
+            Check(!menu.IsOpen && request.GetProperty("model").GetString() == "c" && Source(request) == "Switch me" && CardText() == "丙译文"
+                && Find<TextBlock>(cards.Children[0]).Any(t => t.Text == "丙") && settings.TranslatingServices().Single().Name == "乙",
+                "choosing one translates the same text with it in the card's place, without changing the ticked services");
+            Check(HistoryStore.Load().Single().Results.Single() is { ServiceName: "丙", Text: "丙译文" }, "the history entry gets the new answer instead of a second entry");
+
+            Click(Find<Button>(cards.Children[0]).Single(b => Equals(b.ToolTip, "换个模型重译")));
+            asked = LoopbackChat.RespondWithAsync(listener, Answer);
+            Click(Find<Button>(menu.Child).Single(b => Equals(b.ToolTip, "a")));
+            await asked; await Until(() => !Field<bool>(window, "busy"));
+            Check(CardText() == "丙译文" && status.Text.StartsWith("甲 重译失败：") && HistoryStore.Load().Single().Results.Single().Text == "丙译文",
+                "another service that fails leaves the translation the card had");
+
+            const string Unit = "并逐项核对，";
+            asked = LoopbackChat.RespondWithAsync(listener, 200, "text/event-stream", LoopbackChat.Events(new[] { "开头。" }.Concat(Enumerable.Repeat(Unit, 300)).ToArray()));
+            Click(Field<Button>(window, "translate"));
+            await asked; await Until(() => !Field<bool>(window, "busy"));
+            Check(CardText() == "开头。" + Unit && Find<TextBlock>(cards.Children[0]).Any(t => t.Text == RepetitionGuard.Notice)
+                && Find<Button>(cards.Children[0]).Any(b => Equals(b.ToolTip, "换个模型重译") && Find<TextBlock>(b).Any(t => t.Text == "换个模型")),
+                "a looping answer is stopped, says so, and offers another model in words");
+        } finally { window.Close(); HistoryStore.PathOverride = previousPath; File.Delete(historyFile); }
+    }
     // Keyboard focus needs a real window, so this one is shown off-screen.
     static async Task CheckSourceEditing()
     {
@@ -667,6 +742,7 @@ internal static class InteractionChecks
         await CheckResultFolding();
         await CheckFailedRetry();
         await CheckLiveStreaming();
+        await CheckModelPicker();
         await CheckShortcutConflicts();
         await CheckHistoryWhileBusy();
         CheckHistoryView();

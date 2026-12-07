@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace HandyTranslate;
 
@@ -9,7 +10,10 @@ public sealed class TranslationService
     // and drop it on the next save. Every service now gets TranslationEngine.SystemPrompt.
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "示例服务";
+    /// <summary>Set in settings: the service is listed in the main window's model picker.</summary>
     public bool Enabled { get; set; } = true;
+    /// <summary>Ticked in the model picker: an enabled service takes part in translations. Files from before 1.3.0 have none, so every enabled service stays in.</summary>
+    public bool Selected { get; set; } = true;
     public string Endpoint { get; set; } = "https://api.example.com/v1/chat/completions";
     public string Model { get; set; } = "example-model";
     public string ProtectedApiKey { get; set; } = "";
@@ -61,6 +65,14 @@ public sealed class AppSettings
     public bool MarkdownResults { get; set; } // Translation results and history.
     public string HistoryView { get; set; } = HistoryViews.Both;
     public ShortcutSettings Shortcuts { get; set; } = new();
+
+    /// <summary>The services a translation asks: enabled in settings and ticked in the model picker.</summary>
+    public List<TranslationService> TranslatingServices() => Services.Where(s => s.Enabled && s.Selected).ToList();
+    /// <summary>Keeps at least one enabled service ticked, so turning off the ticked ones in settings never leaves the picker empty.</summary>
+    public void EnsureSelection()
+    {
+        if (!Services.Any(s => s.Enabled && s.Selected) && Services.FirstOrDefault(s => s.Enabled) is { } first) first.Selected = true;
+    }
 }
 
 /// <summary>The five global shortcuts, saved as text such as "Alt+Q"; an empty value turns one off.</summary>
@@ -126,6 +138,8 @@ public sealed record TranslationResult(string ServiceName, string Text, string? 
     [System.Text.Json.Serialization.JsonIgnore] public long? ElapsedMs { get; init; }
     /// <summary>For a streamed answer, how long the first text took to arrive; shown with the total, not stored.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public long? FirstTextMs { get; init; }
+    /// <summary>Shown under the text, such as an answer cut off because it kept repeating; not stored.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? Warning { get; init; }
 }
 public sealed record OcrLine(string Text, double X, double Y, double Width, double Height);
 public sealed record OcrResult(string Text, IReadOnlyList<OcrLine> Lines, string Provider);

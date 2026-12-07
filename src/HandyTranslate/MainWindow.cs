@@ -8,8 +8,10 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Automation;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -33,6 +35,13 @@ public sealed class MainWindow : ShellWindow
     readonly RichTextBox sourceView = MarkdownView.Create(16);
     readonly ToggleButton sourceMarkdown;
     readonly List<(ToggleButton Toggle, MarkdownText Body)> resultViews = new();
+    readonly Button modelPicker;
+    readonly TextBlock modelPickerLabel = new() { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(7, 0, 6, 1) };
+    // One popup serves the title bar's model list and each result's "another model" list.
+    readonly Popup menu = new() { StaysOpen = false, AllowsTransparency = true, Placement = PlacementMode.Custom, PopupAnimation = PopupAnimation.Fade };
+    UIElement? menuOwner;
+    long menuClosedAt;
+    const double MenuInset = 8; // Room around the menu for its shadow.
     readonly DispatcherTimer speechTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
     Button? speakingButton;
     CancellationTokenSource? speechCancel;
@@ -60,6 +69,20 @@ public sealed class MainWindow : ShellWindow
         Width = 820; Height = 660; MinWidth = 520; MinHeight = 460;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
+        var pickerContent = new StackPanel { Orientation = Orientation.Horizontal };
+        pickerContent.Children.Add(Theme.Glyph(Theme.IconLayers, 13, "TextMuted"));
+        pickerContent.Children.Add(modelPickerLabel);
+        pickerContent.Children.Add(Theme.Glyph(Theme.IconChevronDown, 9, "TextFaint"));
+        modelPicker = new Button { Content = pickerContent, Height = 32, MinHeight = 0, Padding = new Thickness(9, 0, 9, 0), Margin = new Thickness(0, 0, 4, 0) }.Styled("Ghost").Ref(ForegroundProperty, "Text");
+        modelPicker.Click += (_, _) => OpenModelMenu();
+        AddTitleAction(modelPicker);
+        UpdateModelPicker();
+        menu.Closed += (_, _) => menuClosedAt = Environment.TickCount64;
+        menu.CustomPopupPlacementCallback = (popup, owner, _) => {
+            // Right-aligned under the control; the sizes here are in device pixels.
+            double inset = MenuInset * VisualTreeHelper.GetDpi(this).DpiScaleX;
+            return new[] { new CustomPopupPlacement(new Point(owner.Width - popup.Width + inset, owner.Height - inset + 4), PopupPrimaryAxis.Horizontal) };
+        };
         var pin = new ToggleButton { Content = Theme.IconPin, ToolTip = "窗口置顶", Margin = new Thickness(2, 0, 2, 0) }.Styled("IconToggle");
         pin.Checked += (_, _) => { Topmost = true; pin.Content = Theme.IconPinned; pin.ToolTip = "取消置顶"; };
         pin.Unchecked += (_, _) => { Topmost = false; pin.Content = Theme.IconPin; pin.ToolTip = "窗口置顶"; };
@@ -178,6 +201,106 @@ public sealed class MainWindow : ShellWindow
         var b = new Button { Content = content, ToolTip = tip, Margin = new Thickness(0, 0, 2, 0), Padding = new Thickness(9, 0, 9, 0) }.Styled("Ghost");
         b.Click += action; return b;
     }
+    /// <summary>The picker shows the one service that translates, or how many do; the tooltip names them all.</summary>
+    void UpdateModelPicker()
+    {
+        var chosen = settings.TranslatingServices();
+        modelPickerLabel.Text = !settings.Services.Any(s => s.Enabled) ? "未启用服务" : chosen.Count == 1 ? chosen[0].Name : $"{chosen.Count} 个模型";
+        modelPicker.ToolTip = chosen.Count == 0 ? "选择参与翻译的模型" : "参与翻译：" + string.Join("、", chosen.Select(s => s.Name));
+    }
+    /// <summary>
+    /// Opens <see cref="menu"/> under <paramref name="owner"/> with a faint title and the rows <paramref name="fill"/> adds.
+    /// A click on the owner that just closed the menu does not open it again.
+    /// </summary>
+    void OpenMenu(FrameworkElement owner, string title, Action<StackPanel> fill)
+    {
+        if (ReferenceEquals(menuOwner, owner) && Environment.TickCount64 - menuClosedAt < 300) return;
+        menuOwner = owner;
+        menu.Child = MenuContent(title, fill); menu.PlacementTarget = owner; menu.IsOpen = true;
+    }
+    FrameworkElement MenuContent(string title, Action<StackPanel> fill)
+    {
+        var list = new StackPanel { MinWidth = 236 };
+        list.Children.Add(Theme.Text(title, 12, "TextFaint").With(t => t.Margin = new Thickness(10, 4, 10, 6)));
+        fill(list);
+        var host = new Grid { Margin = new Thickness(MenuInset) };
+        host.Children.Add(Theme.Card(list, new Thickness(5), 10));
+        // The popup is outside the window's tree, so it gets the palette, styles and font itself.
+        Theme.Attach(host);
+        TextElement.SetFontFamily(host, Theme.UiFont); TextElement.SetFontSize(host, 13);
+        TextOptions.SetTextFormattingMode(host, TextFormattingMode.Display);
+        return host;
+    }
+    static Button MenuRow(UIElement content, Action click, string? tip = null)
+    {
+        var row = new Button { Content = content, ToolTip = tip, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(10, 0, 10, 0), MinHeight = 34, Focusable = false }
+            .Styled("Ghost").Ref(ForegroundProperty, "Text");
+        Ui.SetCornerRadius(row, new CornerRadius(6));
+        row.Click += (_, _) => click();
+        return row;
+    }
+    static StackPanel MenuLabel(UIElement marker, string text)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        panel.Children.Add(marker);
+        panel.Children.Add(new TextBlock { Text = text, Margin = new Thickness(9, 0, 0, 1), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        return panel;
+    }
+    void AddManageRow(StackPanel list)
+    {
+        list.Children.Add(new Border { Height = 1, Margin = new Thickness(4, 5, 4, 5) }.Ref(Border.BackgroundProperty, "Stroke"));
+        list.Children.Add(MenuRow(MenuLabel(Theme.Glyph(Theme.IconSettings, 13, "TextMuted").With(g => g.Width = 16), "管理服务…"), () => { menu.IsOpen = false; ShowSettings(); }));
+    }
+    /// <summary>
+    /// The title bar's list of enabled services. Ticking one adds it to the next translations and the list stays open,
+    /// so several can be changed at once; the last ticked one cannot be unticked.
+    /// </summary>
+    void OpenModelMenu() => OpenMenu(modelPicker, ModelMenuTitle, FillModelMenu);
+    const string ModelMenuTitle = "参与翻译的模型（可多选）";
+    /// <summary>The model list as it appears in the popup, for renders.</summary>
+    internal FrameworkElement ModelMenuContent() => MenuContent(ModelMenuTitle, FillModelMenu);
+    void FillModelMenu(StackPanel list)
+    {
+        var enabled = settings.Services.Where(s => s.Enabled).ToList();
+        if (enabled.Count == 0) list.Children.Add(Theme.Text("没有已启用的服务", 12.5, "TextMuted").With(t => t.Margin = new Thickness(10, 4, 10, 6)));
+        var hint = Theme.Text("至少保留一个参与翻译的模型", 12, "Warning").With(t => { t.Margin = new Thickness(10, 2, 10, 4); t.Visibility = Visibility.Collapsed; });
+        foreach (var service in enabled) {
+            var check = Theme.Glyph(Theme.IconCheck, 10).Ref(TextBlock.ForegroundProperty, "OnAccent");
+            var box = new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1), Child = check, VerticalAlignment = VerticalAlignment.Center };
+            void Paint()
+            {
+                check.Visibility = service.Selected ? Visibility.Visible : Visibility.Hidden;
+                box.Ref(Border.BackgroundProperty, service.Selected ? "Accent" : "Surface").Ref(Border.BorderBrushProperty, service.Selected ? "Accent" : "StrokeStrong");
+            }
+            Paint();
+            var label = new StackPanel { Orientation = Orientation.Horizontal };
+            label.Children.Add(box);
+            label.Children.Add(Theme.ServiceDot(service.Name).With(d => d.Margin = new Thickness(10, 0, 0, 0)));
+            label.Children.Add(new TextBlock { Text = service.Name, Margin = new Thickness(8, 0, 0, 1), VerticalAlignment = VerticalAlignment.Center, MaxWidth = 300, TextTrimming = TextTrimming.CharacterEllipsis });
+            var row = MenuRow(label, () => {
+                if (service.Selected && settings.TranslatingServices().Count == 1) { hint.Visibility = Visibility.Visible; return; }
+                hint.Visibility = Visibility.Collapsed;
+                service.Selected = !service.Selected; Paint();
+                Persist(); UpdateModelPicker();
+            }, service.Model);
+            row.SetValue(AutomationProperties.NameProperty, service.Name);
+            list.Children.Add(row);
+        }
+        list.Children.Add(hint);
+        AddManageRow(list);
+    }
+    /// <summary>A result's list of the other enabled services; choosing one translates the same text with it, in that card's place.</summary>
+    void OpenSwitchMenu(Button owner, RunItem item) => OpenMenu(owner, "用这段原文重译一次", list => {
+        var others = settings.Services.Where(s => s.Enabled && s.Id != item.Service.Id).ToList(); // Saving settings replaces the service objects, not their ids.
+        if (others.Count == 0) list.Children.Add(Theme.Text("没有其他已启用的服务", 12.5, "TextMuted").With(t => t.Margin = new Thickness(10, 4, 10, 6)));
+        foreach (var service in others)
+            list.Children.Add(MenuRow(MenuLabel(Theme.ServiceDot(service.Name), service.Name), async () => {
+                menu.IsOpen = false;
+                if (busy) { SetStatus("请等待当前任务完成"); return; }
+                await RetryAsync(item, service);
+            }, service.Model).With(r => r.SetValue(AutomationProperties.NameProperty, service.Name)));
+        AddManageRow(list);
+    });
     FrameworkElement BuildEmptyState()
     {
         var panel = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 24) };
@@ -485,8 +608,8 @@ public sealed class MainWindow : ShellWindow
         if (busy) return;
         string text = input.Text.Trim();
         if (text.Length == 0) { SetStatus("请输入要翻译的文本"); return; }
-        var services = settings.Services.Where(s => s.Enabled).ToList();
-        if (services.Count == 0) { SetStatus("没有已启用的翻译服务，请在设置中添加"); return; }
+        var services = settings.TranslatingServices();
+        if (services.Count == 0) { SetStatus(settings.Services.Any(s => s.Enabled) ? "没有参与翻译的模型，请在右上角勾选" : "没有已启用的翻译服务，请在设置中添加"); return; }
         string language = (string?)target.SelectedItem ?? "自动", shown = language;
         if (language == "自动") {
             language = TranslationEngine.ResolveTarget(text, settings);
@@ -522,7 +645,7 @@ public sealed class MainWindow : ShellWindow
     sealed class RunItem(TranslationRun run, TranslationService service, TranslationResult result)
     {
         public TranslationRun Run { get; } = run;
-        public TranslationService Service { get; } = service;
+        public TranslationService Service { get; set; } = service;
         public TranslationResult Result { get; set; } = result;
         public FrameworkElement? Card { get; set; }
         public bool Dismissed { get; set; }
@@ -538,38 +661,46 @@ public sealed class MainWindow : ShellWindow
         try { HistoryStore.Add(entry); run.Saved = entry; }
         catch (Exception ex) { SetStatus("历史记录保存失败：" + ex.Message); }
     }
-    /// <summary>Asks the failed service again with the same text and target, and puts the answer where the failure was.</summary>
-    async Task RetryAsync(RunItem item)
+    /// <summary>
+    /// Asks the failed service again, or <paramref name="other"/> instead, with the same text and target, and puts the
+    /// answer where the old card was. History keeps the run's entry and gets the new answer in place of the old one.
+    /// </summary>
+    async Task RetryAsync(RunItem item, TranslationService? other = null)
     {
         if (busy || item.Card == null) return;
         var run = item.Run;
-        var failedCard = item.Card;
+        var service = other ?? item.Service;
+        var oldCard = item.Card;
         active = new CancellationTokenSource(); SetBusy(true);
-        failedCard.Opacity = 0.55; failedCard.IsHitTestVisible = false;
-        SetStatus($"正在重试 {item.Service.Name}…");
+        oldCard.Opacity = 0.55; oldCard.IsHitTestVisible = false;
+        SetStatus(other == null ? $"正在重试 {service.Name}…" : $"正在用 {service.Name} 重译…");
         TranslationResult? result = null;
-        // The answer streams into a card that takes the failed card's place once the first text arrives.
+        // The answer streams into a card that takes the old card's place once the first text arrives.
         var live = new LiveCard();
         var show = OnUi(partial => {
             if (live.Done) return;
             int? at = null;
-            if (live.Card == null && cards.Children.Contains(failedCard)) { at = cards.Children.IndexOf(failedCard); cards.Children.Remove(failedCard); }
-            ShowLive(live, item.Service.Name, partial, at);
+            if (live.Card == null && cards.Children.Contains(oldCard)) { at = cards.Children.IndexOf(oldCard); cards.Children.Remove(oldCard); }
+            ShowLive(live, service.Name, partial, at);
         });
         try {
-            await TranslationEngine.TranslateAsync(run.Text, run.Language, new[] { item.Service }, (_, r) => result = r, active.Token, settings.StreamOutput, (_, partial) => show(partial));
+            await TranslationEngine.TranslateAsync(run.Text, run.Language, new[] { service }, (_, r) => result = r, active.Token, settings.StreamOutput, (_, partial) => show(partial));
         } catch (OperationCanceledException) { }
-          catch (Exception ex) { result = new(item.Service.Name, "", ex.Message); }
+          catch (Exception ex) { result = new(service.Name, "", ex.Message); }
         finally { active.Dispose(); active = null; SetBusy(false); }
-        // The failed card goes back where the live one was; it is then replaced like any other, or kept if cancelled.
-        if (TakeLive(live) is int livePosition) cards.Children.Insert(livePosition, failedCard);
-        if (result == null || !cards.Children.Contains(failedCard)) {
-            failedCard.Opacity = 1; failedCard.IsHitTestVisible = true; SetStatus("已取消"); return;
+        // The old card goes back where the live one was; it is then replaced like any other, or kept if cancelled.
+        if (TakeLive(live) is int livePosition) cards.Children.Insert(livePosition, oldCard);
+        if (result == null || !cards.Children.Contains(oldCard)) {
+            oldCard.Opacity = 1; oldCard.IsHitTestVisible = true; SetStatus("已取消"); return;
+        }
+        // Another service that fails does not throw away a translation the card already had.
+        if (other != null && result.Error != null && item.Result.Error == null) {
+            oldCard.Opacity = 1; oldCard.IsHitTestVisible = true; SetStatus($"{service.Name} 重译失败：{result.Error}"); return;
         }
         int index = run.Items.IndexOf(item);
-        item.Result = result;
-        int position = cards.Children.IndexOf(failedCard);
-        cards.Children.Remove(failedCard);
+        item.Result = result; item.Service = service;
+        int position = cards.Children.IndexOf(oldCard);
+        cards.Children.Remove(oldCard);
         item.Card = AddCard(result, item: item, position: position);
         SetStatus(FailureStatus(run));
         if (result.Error != null || !settings.SaveHistory) return;
@@ -599,6 +730,15 @@ public sealed class MainWindow : ShellWindow
         // Translations can carry Markdown; OCR output (cards with a glyph) is shown as recognized.
         bool markdown = !failed && glyph == null;
         var controls = new List<UIElement>();
+        if (item != null) {
+            // An answer cut off for repeating itself puts the way out in words; otherwise it is one more icon.
+            Button switcher = result.Warning != null
+                ? new Button { Content = Theme.IconText(Theme.IconSwitch, "换个模型", 12), ToolTip = "换个模型重译", Height = 28, MinHeight = 0, Padding = new Thickness(9, 0, 9, 0), Margin = new Thickness(2, 0, 4, 0) }
+                    .Styled("Ghost").Ref(ForegroundProperty, "AccentText").Ref(BackgroundProperty, "AccentSoft")
+                : Theme.IconButton(Theme.IconSwitch, "换个模型重译", (_, _) => { });
+            switcher.Click += (_, _) => OpenSwitchMenu(switcher, item);
+            controls.Add(switcher);
+        }
         ToggleButton? toggle = null;
         if (markdown) {
             toggle = Theme.MarkdownToggle(settings.MarkdownResults);
@@ -630,6 +770,13 @@ public sealed class MainWindow : ShellWindow
             content = body;
         }
         // Clicking the header row folds a long result to its first few lines, so the cards below come into view.
+        if (result.Warning != null && !failed) {
+            var warning = MenuLabel(Theme.Glyph(Theme.IconWarning, 12), result.Warning);
+            warning.Margin = new Thickness(0, 8, 0, 0);
+            warning.SetResourceReference(TextElement.ForegroundProperty, "Warning");
+            ((TextBlock)warning.Children[1]).FontSize = 12.5;
+            DockPanel.SetDock(warning, Dock.Bottom); panel.Children.Add(warning);
+        }
         var fold = new Collapsible(content, CollapsedResultHeight);
         panel.Children.Add(fold);
         header.Background = System.Windows.Media.Brushes.Transparent;
@@ -798,10 +945,16 @@ public sealed class MainWindow : ShellWindow
     /// <summary>The target as history shows it: a conditional phrase is shown as the language pair.</summary>
     string ShownTarget(string language) =>
         language == settings.PrimaryLanguage || language == settings.SecondaryLanguage ? language : $"{settings.PrimaryLanguage} / {settings.SecondaryLanguage}";
-    internal void SetVerificationContent(string text, IReadOnlyList<TranslationResult> results, string message, bool busyState = false)
+    /// <param name="translations">Shows the results as translation cards, with their per-result controls.</param>
+    internal void SetVerificationContent(string text, IReadOnlyList<TranslationResult> results, string message, bool busyState = false, bool translations = false)
     {
         SetSource(text); ClearCards();
-        foreach (var result in results) AddCard(result);
+        var run = new TranslationRun(text, "简体中文", "简体中文");
+        foreach (var result in results) {
+            if (!translations) { AddCard(result); continue; }
+            var service = settings.Services.FirstOrDefault(s => s.Name == result.ServiceName) ?? new TranslationService { Name = result.ServiceName };
+            var item = new RunItem(run, service, result); run.Items.Add(item); item.Card = AddCard(result, item: item);
+        }
         SetStatus(message);
         if (busyState) SetBusy(true);
     }
@@ -821,6 +974,7 @@ public sealed class MainWindow : ShellWindow
             if (window.ShowDialog() == true && window.Result != null) {
                 bool shortcutsChanged = System.Text.Json.JsonSerializer.Serialize(window.Result.Shortcuts) != System.Text.Json.JsonSerializer.Serialize(settings.Shortcuts);
                 settings = window.Result;
+                UpdateModelPicker();
                 if (shortcutsChanged) {
                     if (tray != null) RegisterHotkeys(report: true);
                     ShowShortcutLabels();

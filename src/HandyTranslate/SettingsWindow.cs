@@ -45,7 +45,7 @@ public sealed class SettingsWindow : ShellWindow
         footer.Children.Add(error);
 
         tabs.Styled("NavTabs"); root.Children.Add(tabs);
-        var translations = Page("翻译服务", "可同时启用多个服务，结果分别显示。支持 OpenAI 兼容接口。");
+        var translations = Page("翻译服务", "启用的服务会出现在主窗口右上角的模型列表里，在那里勾选这次参与翻译的服务。支持 OpenAI 兼容接口。");
         translations.Children.Add(servicePanels);
         foreach (var service in draft.Services.ToArray()) AddService(service);
         translations.Children.Add(Theme.TextButton("添加翻译服务", (_, _) => {
@@ -366,7 +366,7 @@ public sealed class SettingsWindow : ShellWindow
     void Save()
     {
         if (download != null) return;
-        try { foreach (var commit in saveFields) commit(); if (draft.Services.Count(s => s.Enabled) > TranslationEngine.MaxServices) throw new InvalidOperationException($"最多同时启用 {TranslationEngine.MaxServices} 个翻译服务"); SettingsStore.Save(draft); Result = draft; DialogResult = true; }
+        try { foreach (var commit in saveFields) commit(); if (draft.Services.Count(s => s.Enabled) > TranslationEngine.MaxServices) throw new InvalidOperationException($"最多同时启用 {TranslationEngine.MaxServices} 个翻译服务"); draft.EnsureSelection(); SettingsStore.Save(draft); Result = draft; DialogResult = true; }
         catch (Exception ex) { error.Text = "无法保存：" + ex.Message; }
     }
 }

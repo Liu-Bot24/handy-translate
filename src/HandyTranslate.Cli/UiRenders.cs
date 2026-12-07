@@ -48,9 +48,17 @@ internal static class UiRenders
         MainWindow Home(AppSettings s, string text, IReadOnlyList<TranslationResult> items, bool busy = false)
         {
             var window = new MainWindow(s);
-            window.SetVerificationContent(text, items, "", busy);
+            window.SetVerificationContent(text, items, "", busy, translations: true);
             return window;
         }
+        // Three services enabled, two ticked in the title bar's model list; one more turned off in settings.
+        var picked = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
+        picked.Services.Add(new() { Name = "翻译服务 C（示例）", Endpoint = "https://example.net/v1/chat/completions", Model = "example-model", Selected = false });
+        picked.Services.Add(new() { Name = "翻译服务 D（示例）", Endpoint = "https://example.net/v1/chat/completions", Model = "example-model", Enabled = false });
+        var looped = new List<TranslationResult> {
+            new("翻译服务 A（示例）", "好用的工具应该让日常工作更轻松。选中一句话，按下快捷键，并逐项核对，") { ElapsedMs = 2210, Warning = RepetitionGuard.Notice },
+            results[1]
+        };
         SettingsWindow Settings(AppSettings s, int tab)
         {
             var window = new SettingsWindow(s);
@@ -78,6 +86,8 @@ internal static class UiRenders
             string suffix = dark ? "-dark" : "";
             Save(Folded(settings), $"main-folded{suffix}.png", 820, 1000);
             Save(Home(settings, source, results), $"main-results{suffix}.png", 820, 660);
+            Save(Home(picked, source, looped), $"main-loop{suffix}.png", 820, 660);
+            RenderElement(new MainWindow(picked).ModelMenuContent(), Path.Combine(directory, $"model-menu{suffix}.png"), 300, 260, "Bg");
             Save(Home(markdownSettings, markdownSource, markdownResults), $"main-markdown{suffix}.png", 820, 1000);
             Save(Home(settings, "", Array.Empty<TranslationResult>()), $"main-empty{suffix}.png", 820, 660);
             Save(new HistoryWindow(_ => { }, entries), $"history{suffix}.png", 920, 620);
@@ -100,6 +110,16 @@ internal static class UiRenders
         Save(new HistoryWindow(_ => { }, new List<HistoryEntry>()), "history-empty.png", 920, 620);
     }
 
+    /// <summary>A piece of UI that lives outside a window, such as a popup's content, on the palette color <paramref name="background"/>.</summary>
+    static void RenderElement(FrameworkElement element, string file, int width, int height, string background)
+    {
+        var content = new Border { Child = element, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var window = new Window { Content = content };
+        Theme.Attach(window); Theme.Attach(content); // The content is rendered detached from the window.
+        window.SetResourceReference(Window.BackgroundProperty, background);
+        window.FontFamily = Theme.UiFont; window.FontSize = 13;
+        RenderContent(window, file, width, height);
+    }
     static void RenderContent(Window window, string file, int width, int height)
     {
         if (window.Content is not FrameworkElement content) throw new InvalidOperationException("窗口没有可渲染内容");

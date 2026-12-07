@@ -116,7 +116,7 @@ struct SettingsView: View {
 
     private func services(_ p: Palette) -> some View {
         Group {
-            title("翻译服务", "可同时启用多个服务，结果分别显示。支持 OpenAI 兼容接口。", p)
+            title("翻译服务", "启用的服务会出现在主窗口右上角的模型列表里，在那里勾选这次参与翻译的服务。支持 OpenAI 兼容接口。", p)
             ForEach($draft.Services) { $service in serviceCard($service, p) }
             Button {
                 let service = Service(Name: "新服务", Endpoint: "", Model: "")

@@ -13,6 +13,7 @@ struct MainView: View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 HeaderBar("随手译", fixture: fixture) {
+                    ModelPicker(app: app).padding(.trailing, 2)
                     IconButton(icon: "pin", tip: app.pinned ? "取消置顶" : "窗口置顶",
                                active: app.pinned, action: app.togglePin)
                     IconButton(icon: "clock.arrow.circlepath", tip: "历史与收藏", action: app.showHistory)
@@ -201,6 +202,9 @@ struct MainView: View {
                 .buttonStyle(.plain)
                 .disabled(card.generating || (failed && !retryable) || (retryable && app.busy))
                 .accessibilityHint(retryable ? "点击重试" : card.folded ? "展开" : "折叠")
+                if card.service != nil && !card.generating {
+                    SwitchModelButton(app: app, card: card, highlighted: result.warning != nil && !failed)
+                }
                 if failed || card.cancelled {
                     IconButton(icon: "xmark", tip: "关闭") { app.dismiss(card.id) }
                 } else if !card.generating {
@@ -228,6 +232,12 @@ struct MainView: View {
                     }
                 }
             }
+            if let warning = result.warning, !failed, !card.generating {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle").font(.outline(12))
+                    Text(warning).font(.ht(12.5))
+                }.foregroundStyle(p.warning)
+            }
         }
         .padding(.leading, 18).padding(.trailing, 13).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -236,6 +246,155 @@ struct MainView: View {
         .onTapGesture { if retryable { app.retry(card.id) } }
         .pointCursor(retryable && !app.busy)
         .help(retryable ? "点击重试" : "")
+    }
+}
+
+/// The title bar button that shows which services translate; it opens their list.
+private struct ModelPicker: View {
+    @ObservedObject var app: Workspace
+    @Environment(\.colorScheme) private var scheme
+    @ViewState private var opened = false
+
+    var body: some View {
+        let p = Palette(scheme)
+        let chosen = app.settings.translatingServices
+        let label = !app.settings.Services.contains(where: \.Enabled) ? "未启用服务"
+            : chosen.count == 1 ? chosen[0].Name : "\(chosen.count) 个模型"
+        Button { opened.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "square.stack.3d.up").font(.outline(13)).foregroundStyle(p.muted)
+                Text(label).font(.ht(13)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 220, alignment: .leading).fixedSize()
+                Image(systemName: "chevron.down").font(.ht(8)).foregroundStyle(p.faint)
+            }
+            .padding(.horizontal, 9).frame(height: 28)
+        }
+        .buttonStyle(HTButtonStyle(kind: .plain))
+        .help(chosen.isEmpty ? "选择参与翻译的模型" : "参与翻译：" + chosen.map(\.Name).joined(separator: "、"))
+        .accessibilityLabel("参与翻译的模型")
+        .accessibilityValue(label)
+        .popover(isPresented: $opened, arrowEdge: .bottom) {
+            ModelMenu(app: app) { opened = false; app.showSettings() }
+        }
+    }
+}
+
+/// The enabled services with a tick for each one that translates. A click ticks or unticks and the list stays open,
+/// so several can be changed at once; the last ticked one cannot be unticked.
+struct ModelMenu: View {
+    @ObservedObject var app: Workspace
+    var manage: () -> Void = {}
+    @Environment(\.colorScheme) private var scheme
+    @ViewState private var blocked = false
+
+    var body: some View {
+        let p = Palette(scheme)
+        let enabled = app.settings.Services.filter(\.Enabled)
+        MenuPanel(title: "参与翻译的模型（可多选）", manage: manage) {
+            if enabled.isEmpty { MenuNote(text: "没有已启用的服务") }
+            ForEach(enabled) { service in
+                Button { blocked = !app.toggleService(service.Id) } label: {
+                    HStack(spacing: 9) {
+                        RoundedRectangle(cornerRadius: 4).fill(service.Selected ? p.accent : p.surface)
+                            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(service.Selected ? p.accent : p.strong) }
+                            .overlay { if service.Selected { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white) } }
+                            .frame(width: 15, height: 15)
+                        Circle().fill(Palette.badge(service.Name)).frame(width: 8, height: 8)
+                        Text(service.Name).lineLimit(1)
+                        Spacer(minLength: 4)
+                    }
+                    .font(.ht(13)).foregroundStyle(p.text).padding(.horizontal, 9).frame(minHeight: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(HTButtonStyle(kind: .plain, radius: 6))
+                .help(service.Model)
+                .accessibilityLabel(service.Name)
+                .accessibilityAddTraits(service.Selected ? .isSelected : [])
+            }
+            if blocked {
+                Text("至少保留一个参与翻译的模型").font(.ht(12)).foregroundStyle(p.warning).padding(.horizontal, 9).padding(.vertical, 2)
+            }
+        }
+    }
+}
+
+/// A result's list of the other enabled services; choosing one translates the same text with it, in that card's place.
+private struct SwitchModelButton: View {
+    @ObservedObject var app: Workspace
+    let card: ResultCard
+    let highlighted: Bool
+    @ViewState private var opened = false
+
+    var body: some View {
+        Button { opened.toggle() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.left.arrow.right").font(.outline(13))
+                if highlighted { Text("换个模型").font(.ht(12.5)) }
+            }
+            .padding(.horizontal, highlighted ? 9 : 0).frame(minWidth: 30, minHeight: 28)
+        }
+        .buttonStyle(HTButtonStyle(kind: highlighted ? .selected : .plain))
+        .help("换个模型重译")
+        .accessibilityLabel("换个模型重译")
+        .disabled(app.busy)
+        .popover(isPresented: $opened, arrowEdge: .bottom) {
+            let others = app.settings.Services.filter { $0.Enabled && $0.Id != card.service?.Id }
+            MenuPanel(title: "用这段原文重译一次", manage: { opened = false; app.showSettings() }) {
+                if others.isEmpty { MenuNote(text: "没有其他已启用的服务") }
+                ForEach(others) { service in
+                    MenuRow(help: service.Model, action: { opened = false; app.switchModel(card.id, to: service) }) {
+                        Circle().fill(Palette.badge(service.Name)).frame(width: 8, height: 8)
+                        Text(service.Name).lineLimit(1)
+                    }
+                    .accessibilityLabel(service.Name)
+                }
+            }
+        }
+    }
+}
+
+/// The frame shared by the popover lists: a faint title, the rows, then a way to the service settings.
+struct MenuPanel<Rows: View>: View {
+    let title: String
+    let manage: () -> Void
+    @ViewBuilder let rows: Rows
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let p = Palette(scheme)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.ht(12)).foregroundStyle(p.faint).padding(.horizontal, 9).padding(.top, 3).padding(.bottom, 3)
+            rows
+            Rectangle().fill(p.stroke).frame(height: 1).padding(.horizontal, 4).padding(.vertical, 4)
+            MenuRow(action: manage) {
+                Image(systemName: "gearshape").font(.outline(13)).foregroundStyle(p.muted).frame(width: 15)
+                Text("管理服务…").foregroundStyle(p.muted)
+            }
+        }
+        .padding(6).frame(width: 260).background(p.surface)
+    }
+}
+
+private struct MenuRow<Label: View>: View {
+    var help = ""
+    let action: () -> Void
+    @ViewBuilder let label: Label
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) { label; Spacer(minLength: 4) }
+                .font(.ht(13)).foregroundStyle(Palette(scheme).text).padding(.horizontal, 9).frame(minHeight: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(HTButtonStyle(kind: .plain, radius: 6))
+        .help(help)
+    }
+}
+
+private struct MenuNote: View {
+    let text: String
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        Text(text).font(.ht(12.5)).foregroundStyle(Palette(scheme).muted).padding(.horizontal, 9).padding(.vertical, 4)
     }
 }
 

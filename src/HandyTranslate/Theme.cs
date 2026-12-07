@@ -41,6 +41,7 @@ public static class Theme
         ["DangerSoft"] = (0xFDEEEE, 0x3A2326),
         ["DangerStroke"] = (0xF4CACA, 0x5A3034),
         ["Star"] = (0xE8A317, 0xF2B63C),
+        ["Warning"] = (0xA8650A, 0xE8AE4E),
         ["ScrollThumb"] = (0xC3C8D1, 0x4A4D57),
         ["CaptionCloseHover"] = (0xC42B1C, 0xC42B1C),
     };
@@ -186,7 +187,8 @@ public static class Theme
         IconStar = "", IconStarFill = "", IconError = "", IconMin = "",
         IconMax = "", IconRestore = "", IconClose = "", IconTranslate = "",
         IconReuse = "", IconSend = "",
-        IconClear = "\uEA99", IconStop = "\uE71A", IconRefresh = "\uE72C";
+        IconClear = "\uEA99", IconStop = "\uE71A", IconRefresh = "\uE72C",
+        IconSwitch = "\uE8AB", IconChevronDown = "\uE70D", IconLayers = "\uE81E", IconWarning = "\uE7BA";
 }
 
 /// <summary>

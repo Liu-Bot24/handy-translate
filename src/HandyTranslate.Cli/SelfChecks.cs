@@ -27,6 +27,38 @@ internal static class SelfChecks
             Check(rejected, "invalid configuration rejected without overwrite");
         }
 
+        // Two layers: settings enable a service (it is listed in the picker), the picker ticks the ones that translate.
+        var beforePicker = JsonSerializer.Deserialize<AppSettings>("{\"Services\":[{\"Name\":\"A\",\"Enabled\":true,\"Endpoint\":\"\",\"Model\":\"m\",\"ProtectedApiKey\":\"\"},{\"Name\":\"B\",\"Enabled\":false,\"Endpoint\":\"\",\"Model\":\"m\",\"ProtectedApiKey\":\"\"},{\"Name\":\"C\",\"Enabled\":true,\"Endpoint\":\"\",\"Model\":\"m\",\"ProtectedApiKey\":\"\"}]}", SettingsStore.Json)!;
+        Check(beforePicker.Services.All(s => s.Selected) && beforePicker.TranslatingServices().Select(s => s.Name).SequenceEqual(new[] { "A", "C" }),
+            "settings from before the model picker keep every enabled service translating");
+        beforePicker.Services[0].Selected = false;
+        Check(beforePicker.TranslatingServices().Select(s => s.Name).SequenceEqual(new[] { "C" }) && JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(beforePicker))!.TranslatingServices().Single().Name == "C",
+            "an unticked service stays enabled but out of translations, and that is saved");
+        beforePicker.Services[2].Enabled = false; beforePicker.EnsureSelection();
+        Check(beforePicker.TranslatingServices().Select(s => s.Name).SequenceEqual(new[] { "A" }), "turning off the only ticked service in settings ticks the first enabled one");
+        var noneEnabled = new AppSettings(); noneEnabled.Services[0].Enabled = false; noneEnabled.EnsureSelection();
+        Check(noneEnabled.TranslatingServices().Count == 0, "with nothing enabled nothing is ticked");
+
+        // The loop guard only acts on a long run of identical copies the source does not contain.
+        string Repeat(string s, int n) => string.Concat(Enumerable.Repeat(s, n));
+        const string Lead = "以下是译文开头的一段正常内容。";
+        const string Sentence = "系统会在每次启动时检查配置文件，并在发现问题时给出明确的提示信息。"; // 33 characters
+        string paragraph = string.Concat(Enumerable.Range(1, 8).Select(i => $"第{i}条：这是一段较长的说明文字，用来模拟真实文档里的整段内容；")); // 240 characters, no shorter period
+        Check(RepetitionGuard.Find(Lead + Repeat("并逐项核对，", 120), "x") == Lead.Length + 6, "a phrase repeated a hundred times is a loop, cut after its first copy");
+        Check(RepetitionGuard.Find(Lead + Repeat(Sentence, 20), "x") == Lead.Length + Sentence.Length, "a sentence repeated twenty times is a loop");
+        Check(RepetitionGuard.Find(Lead + Repeat(Sentence, 10), "x") == null, "a sentence repeated ten times is not yet (330 characters)");
+        Check(RepetitionGuard.Find(Lead + Repeat(paragraph, 5), "x") == null && RepetitionGuard.Find(Lead + Repeat(Sentence, 5), "x") == null, "a paragraph or sentence repeated five times is not a loop");
+        Check(RepetitionGuard.Find(Lead + Repeat(paragraph, 6), "x") == Lead.Length + paragraph.Length, "a long paragraph repeated six times is");
+        Check(RepetitionGuard.Find(Lead + Repeat(Sentence, 20), Repeat(Sentence, 3)) == null && RepetitionGuard.Find(Repeat("| 列 | 值 |\n", 120), "表格：\n" + Repeat("| 列 | 值 |\n", 120)) == null
+            && RepetitionGuard.Find(Repeat("=", 1000), Repeat("=", 1000)) == null, "repetition the source itself contains is never cut");
+        string fiftyLines = Repeat("The sync job finished and the mailbox archive is up to date.\n", 50), fiftyCopies = Lead + Repeat(Sentence + "\n", 50);
+        Check(RepetitionGuard.MostCopies(fiftyLines) == 50 && RepetitionGuard.MostCopies("No repeated block here.") == 1 && RepetitionGuard.MostCopies(Repeat("=", 80) + " title") == 1,
+            "the source's own repetition is counted by its longest run of copies, ignoring dividers");
+        Check(RepetitionGuard.Find(fiftyCopies, fiftyLines) == null && RepetitionGuard.Find(Lead + Repeat(Sentence + "\n", 80), fiftyLines) == fiftyCopies.Length,
+            "a source with fifty identical lines may be translated as fifty copies, but eighty are cut back to fifty");
+        Check(RepetitionGuard.Find(Repeat("一二三四五六七八九十", 59) + "一", "x") == null && RepetitionGuard.Find("短", "x") == null, "short text is left alone");
+        Check(RepetitionGuard.Find(Lead + Repeat(Sentence, 20) + Sentence[..10], "x") == Lead.Length + Sentence.Length, "a loop cut off in the middle of a copy is still found");
+
         var keyDefaults = new ShortcutSettings();
         Check(HotkeyManager.All.Select(keyDefaults.Get).SequenceEqual(new[] { "Alt+Q", "Alt+W", "Alt+E", "Alt+R", "Alt+C" }), "default shortcuts are Alt plus a letter");
         Check(KeyChord.Parse("ctrl+shift+f2") is { Modifiers: KeyChord.Ctrl | KeyChord.Shift, Key: "F2" } parsedChord && parsedChord.ToString() == "Ctrl+Shift+F2" && parsedChord.VirtualKey == 0x71
@@ -165,6 +197,21 @@ internal static class SelfChecks
                 "a streamed translation reports its text so far and when the first text arrived");
             Check(MainWindow.Timing(streamedResult) == $"首字 {streamedResult.FirstTextMs} ms · 完成 {streamedResult.ElapsedMs} ms" && MainWindow.Timing(new("x", "y") { ElapsedMs = 5 }) == "5 ms",
                 "a streamed card shows first-text and finish times, others the total");
+
+            // A model stuck in a loop: the stream stops and the card keeps the text before the repetition plus one copy.
+            const string LoopStart = "找到了之前恢复的清单，正在逐项与当前状态核对。", LoopUnit = "并逐项核对，";
+            var loopStream = LoopbackChat.RespondWithAsync(listener, 200, "text/event-stream", LoopbackChat.Events(new[] { LoopStart }.Concat(Enumerable.Repeat(LoopUnit, 400)).ToArray()));
+            outcome.Clear(); partials.Clear();
+            await TranslationEngine.TranslateAsync("Found the recovery inventory.", "简体中文", new[] { new TranslationService { Name = "循环", Endpoint = endpoint, Model = "loop" } }, (_, r) => outcome.Add(r), CancellationToken.None,
+                true, (_, text) => partials.Add(text));
+            await loopStream;
+            Check(outcome.Single() is { Error: null, Warning: RepetitionGuard.Notice } looped && looped.Text == LoopStart + LoopUnit && partials[^1] == looped.Text,
+                "an answer stuck repeating itself is stopped, keeping the text before the loop and one copy");
+            var loopPlain = LoopbackChat.RespondWithAsync(listener, 200, "application/json", JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = LoopStart + string.Concat(Enumerable.Repeat(LoopUnit, 400)) } } } }));
+            outcome.Clear();
+            await TranslationEngine.TranslateAsync("Found the recovery inventory.", "简体中文", new[] { new TranslationService { Name = "循环", Endpoint = endpoint, Model = "loop-plain" } }, (_, r) => outcome.Add(r), CancellationToken.None, false, null);
+            await loopPlain;
+            Check(outcome.Single() is { Warning: RepetitionGuard.Notice } plainLoop && plainLoop.Text == LoopStart + LoopUnit, "a loop in an answer that was not streamed is cut the same way");
 
             const string PlainAnswer = "{\"choices\":[{\"message\":{\"content\":\"普通\"}}]}";
             var refusing = Task.Run(async () => (await LoopbackChat.RespondWithAsync(listener, 400, "application/json", "{\"error\":{\"message\":\"stream not supported\"}}"),

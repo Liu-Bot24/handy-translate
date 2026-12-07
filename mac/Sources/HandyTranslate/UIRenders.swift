@@ -13,6 +13,10 @@ enum UIRenders {
             Service(Name: "翻译服务 B（示例）", Endpoint: "https://example.org/v1/chat/completions")
         ]
         settings.Ocr.Provider = "apple"
+        // Four services for the model picker: two ticked, one enabled but unticked, one disabled.
+        var picked = settings
+        picked.Services += [Service(Name: "翻译服务 C（示例）", Endpoint: "https://example.net/v1/chat/completions", Selected: false),
+                            Service(Name: "翻译服务 D（示例）", Enabled: false, Endpoint: "https://example.com/v1/chat/completions")]
         var markdown = settings
         markdown.MarkdownSource = true
         markdown.MarkdownResults = true
@@ -72,9 +76,10 @@ enum UIRenders {
             func main(_ value: Settings, _ text: String, _ results: [Translation], busy: Bool = false, folds: Set<Int> = []) -> MainView {
                 let app = Workspace(settings: value)
                 app.source = text
+                // Cards carry their service as in the app, so finished ones show the switch button.
                 app.cards = results.enumerated().map { index, result in
                     ResultCard(id: String(index), result: result,
-                               service: result.Error == nil ? nil : value.Services.first,
+                               service: value.Services.first { $0.Name == result.ServiceName } ?? value.Services.first,
                                generating: busy, folded: folds.contains(index))
                 }
                 app.busy = busy
@@ -103,6 +108,13 @@ enum UIRenders {
             try save(main(settings, "Example text for failure rendering.",
                           [Translation(ServiceName: "失败状态示例", Text: "", Error: "无法连接服务，请检查网络和接口地址")]),
                      "main-error", 820, 660)
+            var looped = results
+            looped[1].Text = "好的工具能简化日常工作。只需选中文字、按下快捷键，"
+            looped[1].warning = RepetitionGuard.notice
+            try save(main(picked, source, looped), "main-loop", 820, 660)
+            let menuApp = Workspace(settings: picked)
+            try save(ModelMenu(app: menuApp).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(Palette(dark ? .dark : .light).surface), "model-menu", 260, 220)
             try save(history(entries), "history", 920, 620)
             try save(history(markdownEntries, markdown: true), "history-markdown", 920, 900)
             try save(history(entries, mode: "target"), "history-target", 920, 620)

@@ -65,6 +65,7 @@ public static class SettingsStore
         if (settings.Ocr.Endpoint.Length == 0 && settings.Ocr.Model.Length == 0 && settings.Ocr.ProtectedApiKey.Length == 0) {
             settings.Ocr.Endpoint = BuiltinService.Endpoint; settings.Ocr.Model = BuiltinService.VisionModel;
         }
+        settings.EnsureSelection();
         return settings;
     }
 
@@ -425,15 +426,24 @@ public static class TranslationEngine
             // Timed from the request itself, so services waiting for a free slot are not charged for the wait.
             var clock = System.Diagnostics.Stopwatch.StartNew();
             long? first = null;
+            // An answer stuck repeating itself is stopped here, keeping the text before the repetition.
+            using var own = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var guard = new RepetitionGuard(text);
+            string? kept = null;
             try {
-                var (result, streamed) = await TranslateOneAsync(text, target, service, token, stream, partial => {
+                var (result, streamed) = await TranslateOneAsync(text, target, service, own.Token, stream, partial => {
+                    if (kept != null) return;
                     first ??= clock.ElapsedMilliseconds;
+                    if (guard.Check(partial) is int keep) { kept = partial[..keep]; own.Cancel(); onText?.Invoke(service, kept); return; }
                     onText?.Invoke(service, partial);
                 });
                 token.ThrowIfCancellationRequested();
-                onResult(service, new(service.Name, result) { ElapsedMs = clock.ElapsedMilliseconds, FirstTextMs = streamed ? first : null });
+                // A service that does not stream returns the whole loop at once.
+                if (guard.Final(result) is int cut) kept = result[..cut];
+                onResult(service, new(service.Name, kept ?? result) { ElapsedMs = clock.ElapsedMilliseconds, FirstTextMs = streamed ? first : null, Warning = kept != null ? RepetitionGuard.Notice : null });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception) when (kept != null) { onResult(service, new(service.Name, kept) { ElapsedMs = clock.ElapsedMilliseconds, FirstTextMs = first, Warning = RepetitionGuard.Notice }); }
             catch (OperationCanceledException) { onResult(service, new(service.Name, "", "请求超时") { ElapsedMs = clock.ElapsedMilliseconds }); }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException or CryptographicException or FormatException) { onResult(service, new(service.Name, "", e.Message) { ElapsedMs = clock.ElapsedMilliseconds }); }
             finally { gate.Release(); }
@@ -468,4 +478,97 @@ public static class TranslationEngine
         var (result, streamed) = await ChatApi.AskAsync(service.Endpoint, service.ProtectedApiKey, body, stream, onText, token);
         return string.IsNullOrWhiteSpace(result) ? throw new InvalidOperationException("未返回译文") : (result, streamed);
     }
+}
+
+/// <summary>
+/// Spots an answer stuck in a loop (small models sometimes repeat a phrase until the length limit on long or repetitive
+/// text). It is deliberately lenient: only a long run of identical copies at the end counts, and never one the source
+/// explains, so text that legitimately repeats lines or paragraphs is left alone.
+/// </summary>
+internal sealed class RepetitionGuard
+{
+    internal const string Notice = "输出出现重复，已自动停止";
+    // A repeated piece up to MaxUnit characters long counts once it has at least MinRepeats back-to-back copies
+    // covering at least MinSpan characters: a short phrase needs about a hundred copies, a sentence about a dozen.
+    internal const int MaxUnit = 500, MinRepeats = 6, MinSpan = 600;
+    const int Window = 12000, Step = 32, MaxSourceUnit = 2000, SourceScan = 30000;
+    readonly string source;
+    // Counted only when the answer looks like a loop, which is rare.
+    readonly Lazy<int> sourceCopies;
+    int checkedLength;
+
+    public RepetitionGuard(string source) { this.source = source; sourceCopies = new(() => MostCopies(source)); }
+
+    /// <summary>For text that grows while it streams: how much of it to keep when it has fallen into a loop, else null.</summary>
+    public int? Check(string text)
+    {
+        if (text.Length - checkedLength < Step) return null;
+        checkedLength = text.Length;
+        return Find(text, source, sourceCopies);
+    }
+    /// <summary>The same for a whole answer.</summary>
+    public int? Final(string text) => Find(text, source, sourceCopies);
+
+    /// <summary>
+    /// When <paramref name="text"/> ends in a loop, the length that keeps everything before it plus one copy of the
+    /// repeated piece; null otherwise. The piece is the shortest period of the text's tail.
+    /// </summary>
+    internal static int? Find(string text, string source) => Find(text, source, new Lazy<int>(() => MostCopies(source)));
+
+    /// <summary>The most back-to-back copies of any block with a letter or digit in it in <paramref name="source"/>; 1 when nothing repeats.</summary>
+    internal static int MostCopies(string source)
+    {
+        var s = source.Length > SourceScan ? source[..SourceScan] : source;
+        int best = 1;
+        for (int unit = 1; unit <= MaxSourceUnit && unit * 2 <= s.Length; unit++) {
+            int run = 0;
+            for (int i = 0; i + unit < s.Length; i++) {
+                if (s[i] == s[i + unit]) { run++; continue; }
+                Note(i); run = 0;
+            }
+            Note(s.Length - unit);
+            // run characters before end each equal the one a unit later: the block at end - run repeats run / unit + 1 times.
+            void Note(int end)
+            {
+                int copies = run / unit + 1;
+                if (copies > best && HasLetter(s.AsSpan(end - run, unit))) best = copies;
+            }
+        }
+        return best;
+    }
+    static bool HasLetter(ReadOnlySpan<char> block)
+    {
+        foreach (char c in block) if (char.IsLetterOrDigit(c)) return true;
+        return false;
+    }
+
+    static int? Find(string text, string source, Lazy<int> sourceCopies)
+    {
+        int n = text.Length;
+        if (n < MinSpan) return null;
+        int start = Math.Max(0, n - Window);
+        List<int>? fromSource = null;
+        for (int unit = 1; unit <= MaxUnit && unit * MinRepeats <= n - start; unit++) {
+            // Several copies of a piece the source repeats are that repetition too.
+            if (fromSource != null && fromSource.Exists(u => unit % u == 0)) continue;
+            int same = 0;
+            while (n - 1 - same - unit >= start && text[n - 1 - same] == text[n - 1 - same - unit]) same++;
+            int span = same + unit;
+            if (span < MinSpan || span < unit * MinRepeats) continue;
+            // Two copies in a row found in the source: the repetition is the source's own, such as a divider or a refrain.
+            if (source.AsSpan().IndexOf(text.AsSpan(n - 2 * unit, 2 * unit), StringComparison.Ordinal) >= 0) { (fromSource ??= new()).Add(unit); continue; }
+            // A source that repeats a sentence or paragraph many times is translated with as many copies; only clearly more count.
+            int copies = sourceCopies.Value;
+            if (span / unit < Math.Max(MinRepeats, copies + Math.Max(3, copies / 2) + 1)) continue;
+            // One copy is kept, or as many as the source repeats its block when it repeats one many times (a model given
+            // fifty identical lines may run past fifty). Where the repetition starts is only known up to a shift, so the cut
+            // moves to the first punctuation after the last whole copy, rather than leaving a sentence without its full stop.
+            int region = n - span + (copies >= MinRepeats ? (copies - 1) * unit : 0);
+            for (int cut = region + unit; cut < Math.Min(n, region + 2 * unit); cut++)
+                if (Breaks.Contains(text[cut - 1])) return cut;
+            return region + unit;
+        }
+        return null;
+    }
+    const string Breaks = "。！？!?.；;，,、\n";
 }

@@ -40,11 +40,28 @@ struct Service: Codable, Identifiable, Sendable {
     }
     var Id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     var Name = "示例服务"
+    /// Set in settings: the service is listed in the main window's model picker.
     var Enabled = true
     var Endpoint = "https://api.example.com/v1/chat/completions"
     var Model = "example-model"
     var ProtectedApiKey = ""
+    /// Ticked in the model picker: an enabled service takes part in translations.
+    var Selected = true
     var id: String { Id }
+}
+
+extension Service {
+    /// Settings from before 1.3.0 have no Selected, so every enabled service stays in translations.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        Id = try values.decode(String.self, forKey: .Id)
+        Name = try values.decode(String.self, forKey: .Name)
+        Enabled = try values.decode(Bool.self, forKey: .Enabled)
+        Endpoint = try values.decode(String.self, forKey: .Endpoint)
+        Model = try values.decode(String.self, forKey: .Model)
+        ProtectedApiKey = try values.decode(String.self, forKey: .ProtectedApiKey)
+        Selected = try values.decodeIfPresent(Bool.self, forKey: .Selected) ?? true
+    }
 }
 
 struct OCRSettings: Codable, Sendable {
@@ -112,6 +129,17 @@ struct Settings: Codable, Sendable {
         HistoryView = try values.decodeIfPresent(String.self, forKey: .HistoryView) ?? HistoryView
         Shortcuts = try values.decodeIfPresent(ShortcutSettings.self, forKey: .Shortcuts) ?? Shortcuts
         try validate()
+        ensureSelection()
+    }
+
+    /// The services a translation asks: enabled in settings and ticked in the model picker.
+    var translatingServices: [Service] { Services.filter { $0.Enabled && $0.Selected } }
+
+    /// Keeps at least one enabled service ticked, so turning off the ticked ones in settings never leaves the picker empty.
+    mutating func ensureSelection() {
+        if !Services.contains(where: { $0.Enabled && $0.Selected }), let first = Services.firstIndex(where: \.Enabled) {
+            Services[first].Selected = true
+        }
     }
 
     func validate() throws {
@@ -158,6 +186,8 @@ struct Translation: Codable, Sendable {
     var Error: String?
     var elapsed: Int? = nil
     var first: Int? = nil
+    /// Shown under the text, such as an answer cut off because it kept repeating; not stored.
+    var warning: String? = nil
 
     enum CodingKeys: String, CodingKey { case ServiceName, Text, Error }
 
@@ -165,6 +195,103 @@ struct Translation: Codable, Sendable {
         guard let elapsed else { return nil }
         if let first, Error == nil { return "首字 \(first) ms · 完成 \(elapsed) ms" }
         return "\(elapsed) ms"
+    }
+}
+
+/// Spots an answer stuck in a loop (small models sometimes repeat a phrase until the length limit on long or repetitive
+/// text). It is deliberately lenient: only a long run of identical copies at the end counts, and never one the source
+/// explains, so text that legitimately repeats lines or paragraphs is left alone. Positions are UTF-16 offsets, as on Windows.
+final class RepetitionGuard {
+    static let notice = "输出出现重复，已自动停止"
+    // A repeated piece up to maxUnit characters long counts once it has at least minRepeats back-to-back copies
+    // covering at least minSpan characters: a short phrase needs about a hundred copies, a sentence about a dozen.
+    static let maxUnit = 500, minRepeats = 6, minSpan = 600
+    private static let window = 12000, step = 32, maxSourceUnit = 2000, sourceScan = 30000
+    private static let breaks = Set("。！？!?.；;，,、\n".utf16)
+    private let source: String
+    // Counted only when the answer looks like a loop, which is rare.
+    private lazy var sourceCopies = Self.mostCopies(source)
+    private var checked = 0
+
+    init(source: String) { self.source = source }
+
+    /// For text that grows while it streams: what to keep when it has fallen into a loop, else nil.
+    func check(_ text: String) -> String? {
+        let count = text.utf16.count
+        guard count - checked >= Self.step else { return nil }
+        checked = count
+        return final(text)
+    }
+
+    /// The same for a whole answer.
+    func final(_ text: String) -> String? {
+        let units = Array(text.utf16)
+        guard let cut = Self.find(units, source: source, copies: { self.sourceCopies }) else { return nil }
+        return String(decoding: units[..<cut], as: UTF16.self)
+    }
+
+    /// When text ends in a loop, the length that keeps everything before it plus one copy of the repeated piece
+    /// (or as many as the source repeats its block); nil otherwise. The piece is the shortest period of the tail.
+    static func find(_ text: [UInt16], source: String, copies: () -> Int) -> Int? {
+        let n = text.count
+        guard n >= minSpan else { return nil }
+        let start = max(0, n - window)
+        var fromSource: [Int] = []
+        var unit = 0
+        while unit < maxUnit && (unit + 1) * minRepeats <= n - start {
+            unit += 1
+            // Several copies of a piece the source repeats are that repetition too.
+            if fromSource.contains(where: { unit % $0 == 0 }) { continue }
+            var same = 0
+            while n - 1 - same - unit >= start && text[n - 1 - same] == text[n - 1 - same - unit] { same += 1 }
+            let span = same + unit
+            if span < minSpan || span < unit * minRepeats { continue }
+            // Two copies in a row found in the source: the repetition is the source's own, such as a divider or a refrain.
+            if source.contains(String(decoding: text[(n - 2 * unit)...], as: UTF16.self)) { fromSource.append(unit); continue }
+            // A source that repeats a sentence or paragraph many times is translated with as many copies; only clearly more count.
+            let k = copies()
+            if span / unit < max(minRepeats, k + max(3, k / 2) + 1) { continue }
+            // Where the repetition starts is only known up to a shift, so the cut moves to the first punctuation after the
+            // last whole copy kept, rather than leaving a sentence without its full stop.
+            let region = n - span + (k >= minRepeats ? (k - 1) * unit : 0)
+            var cut = region + unit
+            while cut < min(n, region + 2 * unit) {
+                if breaks.contains(text[cut - 1]) { return cut }
+                cut += 1
+            }
+            return region + unit
+        }
+        return nil
+    }
+
+    static func find(_ text: String, source: String) -> String? {
+        let units = Array(text.utf16)
+        return find(units, source: source, copies: { mostCopies(source) }).map { String(decoding: units[..<$0], as: UTF16.self) }
+    }
+
+    /// The most back-to-back copies of any block with a letter or digit in it in the source; 1 when nothing repeats.
+    static func mostCopies(_ source: String) -> Int {
+        let s = Array(source.utf16.prefix(sourceScan))
+        var best = 1
+        var unit = 0
+        while unit < maxSourceUnit && (unit + 1) * 2 <= s.count {
+            unit += 1
+            var run = 0
+            // run characters before end each equal the one a unit later: the block at end - run repeats run / unit + 1 times.
+            func note(_ end: Int) {
+                let copies = run / unit + 1
+                if copies > best && String(decoding: s[(end - run)..<(end - run + unit)], as: UTF16.self).contains(where: { $0.isLetter || $0.isNumber }) {
+                    best = copies
+                }
+            }
+            for i in 0..<(s.count - unit) {
+                if s[i] == s[i + unit] { run += 1; continue }
+                note(i)
+                run = 0
+            }
+            note(s.count - unit)
+        }
+        return best
     }
 }
 

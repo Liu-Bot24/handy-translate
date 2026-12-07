@@ -33,6 +33,21 @@ final class CardStream: ObservableObject {
     }
 }
 
+/// One request's loop guard, the text it kept and the request to stop.
+@MainActor
+final class LoopWatch {
+    let repetition: RepetitionGuard
+    let start: ContinuousClock.Instant
+    var kept: String?
+    var first: Int?
+    var request: Task<ChatAnswer, Error>?
+
+    init(source: String, start: ContinuousClock.Instant) {
+        repetition = RepetitionGuard(source: source)
+        self.start = start
+    }
+}
+
 struct ResultCard: Identifiable {
     let id: String
     var result: Translation
@@ -100,7 +115,9 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    func setSettings(_ value: Settings) throws {
+    func setSettings(_ newValue: Settings) throws {
+        var value = newValue
+        value.ensureSelection()
         try value.validate()
         try store?.write(value, to: "settings.json")
         unusedKeys.formUnion(keyReferences(settings).subtracting(keyReferences(value)))
@@ -209,12 +226,48 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// Ticks or unticks a service in the model picker; false when it is the last ticked one, which stays.
+    @discardableResult
+    func toggleService(_ id: String) -> Bool {
+        guard let index = settings.Services.firstIndex(where: { $0.Id == id }) else { return true }
+        if settings.Services[index].Selected && settings.translatingServices.count == 1 { return false }
+        changeSettings { $0.Services[index].Selected.toggle() }
+        return true
+    }
+
+    /// Translates a result's text again with another service, in that card's place. History keeps the run's entry and
+    /// gets the new answer; another service that fails, or a cancelled request, leaves the card as it was.
+    func switchModel(_ id: String, to service: Service) {
+        guard !busy, let old = cards.first(where: { $0.id == id }), !old.dismissed, !old.isOCR, old.service != nil else { return }
+        let stream = settings.StreamOutput
+        status = "正在用 \(service.Name) 重译…"
+        launch {
+            self.beginCard(id, name: service.Name, service: service)
+            await self.translateCard(id, text: self.runSource, language: self.runTarget, service: service, stream: stream)
+            guard let index = self.cards.firstIndex(where: { $0.id == id }) else { return }
+            let now = self.cards[index]
+            if Task.isCancelled || now.cancelled {
+                self.cards[index] = old
+                self.status = "已取消"
+            } else if let error = now.result.Error, old.result.Error == nil, !old.cancelled {
+                self.cards[index] = old
+                self.status = "\(service.Name) 重译失败：\(error)"
+            } else {
+                self.setFailureStatus()
+                if now.result.Error == nil { self.saveRun(update: true) }
+            }
+        }
+    }
+
     func translate() {
         guard !busy else { return }
         let text = source.trimmed
         guard !text.isEmpty else { status = "请输入要翻译的文本"; return }
-        let enabled = settings.Services.filter(\.Enabled)
-        guard !enabled.isEmpty else { status = "没有已启用的翻译服务，请在设置中添加"; return }
+        let enabled = settings.translatingServices
+        guard !enabled.isEmpty else {
+            status = settings.Services.contains(where: \.Enabled) ? "没有参与翻译的模型，请在右上角勾选" : "没有已启用的翻译服务，请在设置中添加"
+            return
+        }
         guard enabled.count <= 12 else { status = "翻译失败：最多同时启用 12 个翻译服务"; return }
         let language = target == "自动" ? settings.resolveTarget(text) : target
         let shown = target == "自动" ? displayTarget(language) : target
@@ -256,18 +309,47 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private func translateCard(_ id: String, text: String, language: String, service: Service, stream: Bool) async {
         let start = ContinuousClock.now
+        // An answer stuck repeating itself is stopped here, keeping the text before the repetition.
+        let watch = LoopWatch(source: text, start: start)
         do {
             guard !service.Model.trimmed.isEmpty else { throw MessageError("未设置模型") }
-            let answer = try await chat.ask(endpoint: service.Endpoint, reference: service.ProtectedApiKey,
-                body: ChatBody(model: service.Model, messages: [
-                    ChatMessage(role: "system", text: Service.systemPrompt), ChatMessage(role: "user", text: Service.userMessage(text, target: language))
-                ]), stream: stream, partial: { await self.updatePartial(id, $0) })
+            let body = ChatBody(model: service.Model, messages: [
+                ChatMessage(role: "system", text: Service.systemPrompt), ChatMessage(role: "user", text: Service.userMessage(text, target: language))
+            ])
+            let chat = self.chat
+            let request = Task {
+                try await chat.ask(endpoint: service.Endpoint, reference: service.ProtectedApiKey, body: body, stream: stream,
+                                   partial: { await self.streamed(id, $0, watch) })
+            }
+            watch.request = request
+            var answer: ChatAnswer
+            do {
+                answer = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
+            } catch {
+                guard let kept = watch.kept, !Task.isCancelled else { throw error }
+                answer = ChatAnswer(text: kept, first: watch.first)
+            }
             try Task.checkCancellation()
+            // A service that does not stream returns the whole loop at once.
+            if watch.kept == nil, let kept = watch.repetition.final(answer.text) { watch.kept = kept }
+            if let kept = watch.kept { answer = ChatAnswer(text: kept, first: answer.first ?? watch.first) }
             guard !answer.text.trimmed.isEmpty else { throw MessageError("未返回译文") }
-            finishCard(id, answer: answer, start: start)
+            finishCard(id, answer: answer, start: start, warning: watch.kept == nil ? nil : RepetitionGuard.notice)
         } catch {
             failCard(id, error: error, start: start)
         }
+    }
+
+    private func streamed(_ id: String, _ text: String, _ watch: LoopWatch) {
+        guard watch.kept == nil else { return }
+        if watch.first == nil { watch.first = milliseconds(watch.start.duration(to: .now)) }
+        if let kept = watch.repetition.check(text) {
+            watch.kept = kept
+            watch.request?.cancel()
+            updatePartial(id, kept)
+            return
+        }
+        updatePartial(id, text)
     }
 
     private func beginCard(_ id: String, name: String, service: Service? = nil) {
@@ -283,7 +365,7 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         _cards[index].stream?.update(text)
     }
 
-    private func finishCard(_ id: String, answer: ChatAnswer, start: ContinuousClock.Instant) {
+    private func finishCard(_ id: String, answer: ChatAnswer, start: ContinuousClock.Instant, warning: String? = nil) {
         guard let index = _cards.firstIndex(where: { $0.id == id }) else { return }
         objectWillChange.send()
         _cards[index].generating = false
@@ -291,6 +373,7 @@ final class Workspace: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         _cards[index].result.Text = answer.text
         _cards[index].result.elapsed = milliseconds(start.duration(to: .now))
         _cards[index].result.first = answer.first
+        _cards[index].result.warning = warning
     }
 
     private func failCard(_ id: String, error: Error, start: ContinuousClock.Instant) {

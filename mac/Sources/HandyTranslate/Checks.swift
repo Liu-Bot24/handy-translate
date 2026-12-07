@@ -90,6 +90,11 @@ private final class Loopback: @unchecked Sendable {
             } else { json(connection, 200, response("普通译文")) }
         case "status429":
             json(connection, 429, Data("{}".utf8))
+        case "loop":
+            let piece: (String) -> Data = { Data("data: {\"choices\":[{\"delta\":{\"content\":\"\($0)\"}}]}\n\n".utf8) }
+            events(connection, chunks: [(0, piece("开头。"))] + (0..<300).map { _ in (0, piece("并逐项核对，")) } + [(0, Data("data: [DONE]\n\n".utf8))])
+        case "loop-plain":
+            json(connection, 200, response("开头。" + String(repeating: "并逐项核对，", count: 300)))
         case "error":
             if attempt == 1 { json(connection, 500, Data("{}".utf8)) }
             else { json(connection, 200, response("重试成功")) }
@@ -202,6 +207,33 @@ enum Checks {
         try report.check(old.Ocr.Provider == "apple" && old.Ocr.Endpoint == Builtin.endpoint && old.StreamOutput, "旧设置兼容")
         let data = try JSONEncoder().encode(Translation(ServiceName: "A", Text: "B", elapsed: 30, first: 6))
         try report.check(!String(decoding: data, as: UTF8.self).contains("elapsed"), "历史排除当次耗时")
+
+        // Two layers: settings enable a service (it is listed in the picker), the picker ticks the ones that translate.
+        let beforePicker = try JSONDecoder().decode(Settings.self, from: Data(#"{"Services":[{"Id":"a","Name":"A","Enabled":true,"Endpoint":"","Model":"m","ProtectedApiKey":""},{"Id":"b","Name":"B","Enabled":false,"Endpoint":"","Model":"m","ProtectedApiKey":""},{"Id":"c","Name":"C","Enabled":true,"Endpoint":"","Model":"m","ProtectedApiKey":""}]}"#.utf8))
+        try report.check(beforePicker.Services.allSatisfy(\.Selected) && beforePicker.translatingServices.map(\.Name) == ["A", "C"], "旧配置的已启用服务全部参与翻译")
+        var picked = beforePicker
+        picked.Services[0].Selected = false
+        let reread = try JSONDecoder().decode(Settings.self, from: try JSONEncoder().encode(picked))
+        try report.check(picked.translatingServices.map(\.Name) == ["C"] && reread.translatingServices.map(\.Name) == ["C"], "取消勾选的服务保持启用但不参与翻译，并能保存")
+        picked.Services[2].Enabled = false
+        picked.ensureSelection()
+        try report.check(picked.translatingServices.map(\.Name) == ["A"], "设置中关掉唯一勾选的服务后自动勾选第一个已启用的服务")
+
+        // The loop guard only acts on a long run of identical copies the source does not explain.
+        func repeated(_ s: String, _ n: Int) -> String { String(repeating: s, count: n) }
+        let lead = "以下是译文开头的一段正常内容。", sentence = "系统会在每次启动时检查配置文件，并在发现问题时给出明确的提示信息。"
+        let paragraph = (1...8).map { "第\($0)条：这是一段较长的说明文字，用来模拟真实文档里的整段内容；" }.joined()
+        try report.check(RepetitionGuard.find(lead + repeated("并逐项核对，", 120), source: "x") == lead + "并逐项核对，", "重复上百次的短语判为循环，只保留一份")
+        try report.check(RepetitionGuard.find(lead + repeated(sentence, 20), source: "x") == lead + sentence
+                         && RepetitionGuard.find(lead + repeated(sentence, 10), source: "x") == nil, "整句重复二十次判为循环，十次不判")
+        try report.check(RepetitionGuard.find(lead + repeated(paragraph, 5), source: "x") == nil
+                         && RepetitionGuard.find(lead + repeated(paragraph, 6), source: "x") == lead + paragraph, "整段重复五次不判，六次才判")
+        let fifty = repeated("The sync job finished and the mailbox archive is up to date.\n", 50)
+        try report.check(RepetitionGuard.mostCopies(fifty) == 50 && RepetitionGuard.find(lead + repeated(sentence + "\n", 50), source: fifty) == nil
+                         && RepetitionGuard.find(lead + repeated(sentence + "\n", 80), source: fifty) == lead + repeated(sentence + "\n", 50),
+                         "原文本身重复五十行时允许五十份，超出后截回五十份")
+        try report.check(RepetitionGuard.find(lead + repeated(sentence, 20), source: repeated(sentence, 3)) == nil
+                         && RepetitionGuard.find(repeated("=", 1000), source: repeated("=", 1000)) == nil, "原文自带的重复不截断")
 
         var parser = EventReader()
         let sse = Data("data: {\"choices\":[{\"delta\":{\"content\":\"你好🧪\"}}]}\r\n\r\ndata: [DONE]\n\n".utf8)
@@ -414,6 +446,44 @@ enum Checks {
         try report.check(model.source.isEmpty && count == loop.requests.count, "空剪贴板清空原文，不重发")
         model.clear()
         try report.check(model.source.isEmpty && model.cards.isEmpty && model.status.isEmpty, "清除恢复空状态")
+
+        // The model picker, another model for one result, and a looping answer.
+        let first = Service(Name: "甲", Endpoint: endpoint, Model: "plain"), second = Service(Name: "乙", Endpoint: endpoint, Model: "split", Selected: false)
+        let failing = Service(Name: "丙", Endpoint: endpoint, Model: "status429", Selected: false)
+        model.settings.Services = [first, second, failing, Service(Name: "丁", Enabled: false, Endpoint: endpoint, Model: "plain")]
+        model.settings.StreamOutput = true
+        model.toggleService(second.Id)
+        model.toggleService(first.Id)
+        let lastKept = model.toggleService(second.Id)
+        try report.check(model.settings.translatingServices.map(\.Name) == ["乙"] && !lastKept, "勾选和取消勾选参与翻译的服务，最后一个不能取消")
+        model.toggleService(first.Id)
+        model.toggleService(second.Id)
+        let requestsBefore = loop.requests.count
+        model.source = "Switch me"
+        model.translate()
+        try await until { !model.busy }
+        try report.check(loop.requests.count == requestsBefore + 1 && loop.requests.last?.model == "plain" && model.cards.count == 1
+                         && model.cards[0].result.Text == "普通译文", "翻译只请求勾选的服务")
+        let cardId = model.cards[0].id
+        model.switchModel(cardId, to: second)
+        try await until { !model.busy }
+        try report.check(model.cards.count == 1 && model.cards[0].result.Text == "你好，世界" && model.cards[0].service?.Name == "乙"
+                         && model.history[0].Results.map(\.Text) == ["你好，世界"] && model.settings.translatingServices.map(\.Name) == ["甲"],
+                         "换个模型在原卡片位置重译并更新同一历史项，不改变勾选")
+        model.switchModel(cardId, to: failing)
+        try await until { !model.busy }
+        try report.check(model.cards[0].result.Text == "你好，世界" && model.status.hasPrefix("丙 重译失败"), "换用的服务失败时保留原译文")
+        model.settings.Services = [Service(Name: "循环", Endpoint: endpoint, Model: "loop")]
+        model.translate()
+        try await until { !model.busy }
+        try report.check(model.cards.first?.result.Text == "开头。并逐项核对，" && model.cards.first?.result.warning == RepetitionGuard.notice,
+                         "流式输出陷入循环时停止，保留循环前的文字并提示")
+        model.settings.Services = [Service(Name: "循环", Endpoint: endpoint, Model: "loop-plain")]
+        model.settings.StreamOutput = false
+        model.translate()
+        try await until { !model.busy }
+        try report.check(model.cards.first?.result.Text == "开头。并逐项核对，" && model.cards.first?.result.warning == RepetitionGuard.notice,
+                         "非流式回答中的循环同样截断")
         report.finish()
     }
 

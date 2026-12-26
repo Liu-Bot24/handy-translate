@@ -78,7 +78,13 @@ Type: files; Name: "{app}\{#LegacyName}.*"
 #endif
 
 [Files]
+#ifdef FrameworkDependent
+; Put the probe first in the solid archive. These are the same files that will be installed.
+Source: "{#SourceDir}\HandyTranslate.*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\*"; Excludes: "HandyTranslate.*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#AppDisplayName}"; Filename: "{app}\HandyTranslate.exe"
@@ -140,33 +146,36 @@ const
   RuntimeMajor = '{#FrameworkDependent}';
   RuntimePage = 'https://dotnet.microsoft.com/download/dotnet/{#FrameworkDependent}.0';
 
-// Looks where the .NET host looks: DOTNET_ROOT, the location the .NET installer registered, then Program Files.
+function SetEnvironmentVariable(Name, Value: String): Boolean;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+// Let the x64 apphost resolve both frameworks with the actual runtimeconfig. A directory alone
+// may be empty, contain a preview or belong to a different .NET installation than the host uses.
 function HasDesktopRuntime(): Boolean;
 var
-  Roots: array[0..3] of String;
-  FindRec: TFindRec;
-  I: Integer;
+  Previous: String;
+  ExitCode: Integer;
 begin
   Result := False;
-  Roots[0] := GetEnv('DOTNET_ROOT_X64');
-  Roots[1] := GetEnv('DOTNET_ROOT');
-  if not RegQueryStringValue(HKLM32, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64', 'InstallLocation', Roots[2]) then
-    Roots[2] := '';
-  Roots[3] := ExpandConstant('{commonpf64}\dotnet');
-  for I := 0 to 3 do
-    if (Roots[I] <> '') and FindFirst(AddBackslash(Roots[I]) + 'shared\Microsoft.WindowsDesktop.App\' + RuntimeMajor + '.*', FindRec) then
-    begin
-      try
-        repeat
-          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
-            Result := True;
-        until Result or not FindNext(FindRec);
-      finally
-        FindClose(FindRec);
-      end;
-      if Result then
-        Exit;
+  try
+    ExtractTemporaryFile('HandyTranslate.exe');
+    ExtractTemporaryFile('HandyTranslate.dll');
+    ExtractTemporaryFile('HandyTranslate.deps.json');
+    ExtractTemporaryFile('HandyTranslate.runtimeconfig.json');
+    // Suppress the host's own prompt only for this check, including during unattended updates.
+    Previous := GetEnv('DOTNET_DISABLE_GUI_ERRORS');
+    if not SetEnvironmentVariable('DOTNET_DISABLE_GUI_ERRORS', '1') then
+      Exit;
+    try
+      Result := Exec(ExpandConstant('{tmp}\HandyTranslate.exe'), '--check-runtime',
+        ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+      Log('Desktop runtime check result: ' + IntToStr(ExitCode));
+    finally
+      SetEnvironmentVariable('DOTNET_DISABLE_GUI_ERRORS', Previous);
     end;
+  except
+    Log('Desktop runtime check failed: ' + GetExceptionMessage);
+  end;
 end;
 
 function InitializeSetup(): Boolean;
@@ -177,7 +186,7 @@ begin
   Result := HasDesktopRuntime();
   if Result then
     Exit;
-  Log('.NET ' + RuntimeMajor + ' desktop runtime not found; setup stops.');
+  Log('.NET ' + RuntimeMajor + ' desktop runtime check failed; setup stops.');
   if WizardSilent() then
   begin
     // An update started from the app, which has quit for it: start the installed version again rather than leave none.
@@ -186,9 +195,9 @@ begin
         and FileExists(AddBackslash(OldDir) + 'HandyTranslate.exe') then
       Exec(AddBackslash(OldDir) + 'HandyTranslate.exe', '--background', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
   end
-  else if MsgBox('这个安装包需要 .NET ' + RuntimeMajor + ' 桌面运行时（x64），但这台电脑上没有找到。' + #13#10#13#10 +
+  else if MsgBox('无法加载 .NET ' + RuntimeMajor + ' 桌面运行时（x64），安装已停止。' + #13#10#13#10 +
       '可以改用完整安装包 HandyTranslate-Setup-{#AppVersion}.exe，它自带运行时，不需要另外安装；' +
-      '也可以先安装 .NET ' + RuntimeMajor + ' 桌面运行时，再运行这个安装包。' + #13#10#13#10 +
+      '也可以先安装或修复 .NET ' + RuntimeMajor + ' 桌面运行时，再运行这个安装包。' + #13#10#13#10 +
       '现在打开微软的 .NET ' + RuntimeMajor + ' 下载页面吗？', mbConfirmation, MB_YESNO) = IDYES then
     ShellExec('open', RuntimePage, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
 end;

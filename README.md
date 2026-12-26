@@ -59,6 +59,13 @@
 
 系统要求：Windows 10（1809 或更高版本）或 Windows 11，64 位。
 
+**安装后双击没有反应？**
+
+1. 先看任务管理器中有没有 `HandyTranslate.exe`。如果进程还在，请从系统托盘打开随手译。
+2. 如果进程随即退出，且安装包文件名带 `-dotnet10`，可以直接改装同版本的完整版，无需卸载或删除设置。
+3. 如果仍然打不开，请在 [Issues](https://github.com/Liu-Bot24/handy-translate/issues) 提供安装包文件名和「设置 → 系统 → 关于」中的系统类型、Windows 版本及内部版本号。若出现错误提示，请附上提示中的错误码或诊断日志（`%LOCALAPPDATA%\HandyTranslate-startup.log`，仅保留最近一次错误，v1.3.0 尚未提供）。
+4. 没有提示或日志时，按 Win+R 运行 `eventvwr.msc`，查看「Windows 日志 → 应用程序」中启动时间附近的 `.NET Runtime`、`Application Error` 或 `Windows Error Reporting`。只需提供与随手译有关的异常类型、故障模块和错误码。请隐去用户名和个人路径，不要上传配置文件、翻译历史或密钥。
+
 ### macOS
 
 1. 从 [Releases](https://github.com/Liu-Bot24/handy-translate/releases) 下载 `HandyTranslate-<版本>.dmg`，打开后将 `HandyTranslate.app` 拖入「应用程序」。

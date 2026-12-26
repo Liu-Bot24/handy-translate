@@ -15,6 +15,7 @@ internal static class SelfChecks
 
     static async Task Verify()
     {
+        StartupChecks();
         RegressionProperties.Run(Check);
         await UpdateChecks.Run(Check);
         Check(NativeDesktop.IsSelectionClipboardOwner(10, 10) && !NativeDesktop.IsSelectionClipboardOwner(10, 20) && !NativeDesktop.IsSelectionClipboardOwner(0, 0), "clipboard source owner checked");
@@ -332,5 +333,29 @@ internal static class SelfChecks
         File.Delete(SettingsStore.FilePath);
         Check(!oldJson.Contains("TranslateImage") && migrated.Ocr is { Provider: "rapidocr", Endpoint: BuiltinService.Endpoint, Model: BuiltinService.VisionModel, TranslateImage: true }
             && custom2.Ocr is { Endpoint: "https://ocr.example/v1/chat/completions", Model: "custom" }, "older settings keep their OCR choice and get the built-in vision model only where none was set");
+    }
+
+    static void StartupChecks()
+    {
+        // Use only the CLI's isolated fixture, not the real Windows profile.
+        var directory = SettingsStore.DataDirectory;
+        var path = Path.Combine(directory, StartupError.FileName);
+        var settings = File.ReadAllBytes(SettingsStore.FilePath);
+        Check(HandyTranslate.Program.Main(["--check-runtime"]) == 0 && !File.Exists(path)
+            && settings.SequenceEqual(File.ReadAllBytes(SettingsStore.FilePath)),
+            "the setup probe loads the Windows desktop runtime without starting the translator");
+        var cause = new UnauthorizedAccessException(@"private-path\settings.json");
+        var failure = new InvalidOperationException("private-input", cause);
+        failure.Data["user"] = "private-data";
+        Check(StartupError.Write("检查运行实例", failure, directory), "early startup failure writes a diagnostic");
+        var report = File.ReadAllText(path);
+        Check(report.Contains("检查运行实例") && report.Contains(nameof(InvalidOperationException))
+            && report.Contains(nameof(UnauthorizedAccessException)) && report.Contains($"0x{cause.HResult:X8}")
+            && !report.Contains("private-") && !report.Contains(directory),
+            "startup diagnostics retain inner error codes without messages, paths or exception data");
+        Check(StartupError.Write("初始化 WPF", cause, directory) && !File.ReadAllText(path).Contains("检查运行实例"),
+            "only the latest startup failure is kept");
+        Check(!StartupError.Write("读取设置", cause, SettingsStore.FilePath) && settings.SequenceEqual(File.ReadAllBytes(SettingsStore.FilePath)),
+            "an unavailable log directory does not throw or change the settings file");
     }
 }

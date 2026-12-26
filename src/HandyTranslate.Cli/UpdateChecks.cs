@@ -93,6 +93,22 @@ internal static class UpdateChecks
                 "the small package stays small only while the .NET runtime it needs is installed, otherwise it takes the full package");
             check(Updater.InstalledSharedRuntime is { } installed && installed(Environment.Version.Major) && !installed(99),
                 "an app on the shared runtime finds the .NET desktop runtime it runs on");
+            void Framework(string framework, string version, params string[] files)
+            {
+                var dir = Directory.CreateDirectory(Path.Combine(folder, "shared", framework, version));
+                foreach (var file in files) File.WriteAllText(Path.Combine(dir.FullName, file), "fixture");
+            }
+            string? PickLocal() => Pick(both, m => Updater.HasDesktopRuntime(folder, m));
+            string[] wpf = ["Microsoft.WindowsDesktop.App.runtimeconfig.json", "PresentationFramework.dll",
+                "PresentationCore.dll", "WindowsBase.dll", "System.Windows.Forms.dll"];
+            Framework("Microsoft.WindowsDesktop.App", "10.0.0-preview.1", wpf);
+            Framework("Microsoft.WindowsDesktop.App", "10.0.2");
+            Framework("Microsoft.NETCore.App", "10.0.1", "coreclr.dll", "hostpolicy.dll");
+            check(PickLocal() == "HandyTranslate-Setup-1.3.1.exe", "a preview and empty stable desktop folder require the full update");
+            Framework("Microsoft.WindowsDesktop.App", "10.0.2", wpf);
+            check(PickLocal() == "HandyTranslate-Setup-1.3.1.exe", "a missing matching core runtime requires the full update");
+            Framework("Microsoft.NETCore.App", "10.0.3", "coreclr.dll", "hostpolicy.dll");
+            check(PickLocal() == "HandyTranslate-Setup-1.3.1-dotnet10.exe", "a newer core patch can serve the stable desktop runtime");
 
             Answer(Release("v1.3.1", feed.Url("/setup.exe"), installer, name: "HandyTranslate-1.3.1.zip"));
             check((await Fails(() => updater.CheckAsync(current, default))).Contains("还没有 Windows 安装包"), "a release without a Windows installer says so");

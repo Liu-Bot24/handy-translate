@@ -129,13 +129,26 @@ public sealed class Updater
         return new AppRelease(version, download, digest[7..].ToLowerInvariant(), size, page, Text(asset, "name")!);
     }
 
-    /// <summary>Looks next to the runtime this app runs on: &lt;dotnet&gt;\shared\Microsoft.WindowsDesktop.App\N.*.</summary>
-    static bool HasDesktopRuntime(int major)
+    static bool HasDesktopRuntime(int major) =>
+        HasDesktopRuntime(Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..")), major);
+
+    // Avoid downloading a small update for a stale directory or preview. Setup makes the final decision
+    // by running its own apphost, which also checks architecture, host selection and framework compatibility.
+    internal static bool HasDesktopRuntime(string root, int major)
     {
+        IEnumerable<Version> Versions(string framework, params string[] files)
+        {
+            var parent = Path.Combine(root, "shared", framework);
+            if (!Directory.Exists(parent)) yield break;
+            foreach (var dir in Directory.EnumerateDirectories(parent, $"{major}.0.*"))
+                if (Version.TryParse(Path.GetFileName(dir), out var v) && v.Build >= 0 && v.Revision < 0
+                    && files.All(f => File.Exists(Path.Combine(dir, f)))) yield return v;
+        }
+
         try {
-            var root = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
-            var desktop = Path.Combine(root, "shared", "Microsoft.WindowsDesktop.App");
-            return Directory.Exists(desktop) && Directory.EnumerateDirectories(desktop, major + ".*").Any();
+            var core = Versions("Microsoft.NETCore.App", "coreclr.dll", "hostpolicy.dll").Max();
+            return core != null && Versions("Microsoft.WindowsDesktop.App", "Microsoft.WindowsDesktop.App.runtimeconfig.json",
+                "PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll", "System.Windows.Forms.dll").Any(v => v <= core);
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
 

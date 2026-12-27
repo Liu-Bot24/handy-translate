@@ -1,5 +1,7 @@
 # 随手译 · Handy Translate
 
+![随手译在 Windows 和 macOS 上支持划词翻译、截图识别与多模型译文对照](.github/banner.png)
+
 随手译（原名“译取”）是一款桌面翻译工具，支持 Windows 和 macOS。选中文字、截一张图，或复制一段内容，按下快捷键就能看到译文，不用切换窗口，也不用来回粘贴。
 
 装好即可使用：默认接入哔哩哔哩 [Index-Translate](https://github.com/bilibili/Index-Translate) 的免费公开接口，文字和图片都能翻译，无需 API Key。也可以接入任何兼容 OpenAI 接口的大模型，让几个模型同时翻译、对照着看。

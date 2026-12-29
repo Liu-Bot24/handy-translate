@@ -21,11 +21,38 @@ $major = $Matches[1]
 $id = [Guid]::NewGuid().ToString('N')
 $stage = Join-Path $root "build\installer\app-$id"
 $small = Join-Path $root "build\installer\small-$id"
+$compat = Join-Path $root "build\installer\compat-$id"
 
-& $dotnet publish $project -c Release -r win-x64 --self-contained true -o $stage -p:DebugType=None -p:DebugSymbols=false
+# A different publish directory alone does not invalidate a cached apphost. Keep the opt-out
+# host's intermediate files separate. Only its executable goes in the full installer.
+$publish = @('publish', $project, '-c', 'Release', '-r', 'win-x64', '-p:DebugType=None', '-p:DebugSymbols=false')
+& $dotnet @publish --self-contained true -o $stage -p:CETCompat=true
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $dotnet publish $project -c Release -r win-x64 --self-contained false -o $small -p:DebugType=None -p:DebugSymbols=false
+& $dotnet @publish --self-contained false -o $small -p:CETCompat=true
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $dotnet @publish --self-contained true --artifacts-path "$compat\artifacts" -o "$compat\publish" -p:CETCompat=false
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$compatHost = Join-Path $compat 'publish\HandyTranslate.exe'
+
+function Assert-LauncherCet([string]$Path, [bool]$Expected) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+        try {
+            # IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS (20), IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT (bit 0).
+            $entry = @($pe.ReadDebugDirectory() | Where-Object { [int]$_.Type -eq 20 })
+            if ($pe.PEHeaders.CoffHeader.Machine -ne 'Amd64' -or $entry.Count -ne 1 -or $entry[0].DataSize -lt 1) {
+                throw "Cannot verify x64 launcher CET metadata in $Path"
+            }
+            $stream.Position = $entry[0].DataPointer
+            $flags = $stream.ReadByte()
+            if ($flags -lt 0 -or [bool]($flags -band 1) -ne $Expected) { throw "Expected CET=$Expected in $Path" }
+        } finally { $pe.Dispose() }
+    } finally { $stream.Dispose() }
+}
+Assert-LauncherCet (Join-Path $stage 'HandyTranslate.exe') $true
+Assert-LauncherCet (Join-Path $small 'HandyTranslate.exe') $true
+Assert-LauncherCet $compatHost $false
 
 # Refuse to package anything that looks like user data or configuration.
 $unexpected = Get-ChildItem $stage, $small -Recurse -File | Where-Object { $_.Name -match '^(settings|history).*\.json$' -or $_.Extension -in '.lnk', '.env', '.key' }
@@ -46,7 +73,7 @@ $runtimeFiles = Join-Path $root "build\installer\runtime-files-$id.iss"
 Set-Content -Path $runtimeFiles -Value $entries -Encoding utf8
 
 $script = Join-Path $root 'installer\HandyTranslate.iss'
-& $iscc "/DAppVersion=$version" "/DSourceDir=$stage" $script
+& $iscc "/DAppVersion=$version" "/DSourceDir=$stage" "/DCompatHost=$compatHost" $script
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $iscc "/DAppVersion=$version" "/DSourceDir=$small" "/DFrameworkDependent=$major" "/DRuntimeFiles=$runtimeFiles" $script
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

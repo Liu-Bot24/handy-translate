@@ -10,6 +10,7 @@
 #define AppDisplayName "随手译"
 #define PreviousDisplayName "译取"
 #define LegacyName "YiQu"
+#define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B9E-3A57-4C1E-9B7D-2E8A41D3C0F5}_is1"
 
 #ifndef AppVersion
   #error AppVersion must be defined (run scripts/build_installer.ps1)
@@ -21,6 +22,10 @@
   #ifndef RuntimeFiles
     #error RuntimeFiles must be defined with FrameworkDependent (run scripts/build_installer.ps1)
   #endif
+#else
+  #ifndef CompatHost
+    #error CompatHost must be defined for the full package (run scripts/build_installer.ps1)
+  #endif
 #endif
 
 [Setup]
@@ -30,9 +35,11 @@ AppVerName={#AppDisplayName} {#AppVersion}
 AppVersion={#AppVersion}
 AppPublisher=Handy Translate
 VersionInfoVersion={#AppVersion}
-DefaultDirName={autopf}\HandyTranslate
-; Upgrades from 译取 move to the new folder instead of keeping {autopf}\YiQu.
+DefaultDirName={code:AppDirectory}
+; Reuse a HandyTranslate directory, but never inherit the old YiQu directory.
 UsePreviousAppDir=no
+; The updater passes no task overrides. Keep the user's launcher selection on silent updates.
+UsePreviousTasks=yes
 DefaultGroupName={#AppDisplayName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -65,6 +72,9 @@ Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "autostart"; Description: "开机时自动启动{#AppDisplayName}"; GroupDescription: "启动选项："; Flags: unchecked
+#ifndef FrameworkDependent
+Name: "legacywindows"; Description: "旧版 Windows 兼容模式（仅对随手译关闭 CET 硬件堆栈保护）"; GroupDescription: "仅在旧系统无法更新且启动后立即退出时选用："; Flags: unchecked
+#endif
 
 [InstallDelete]
 ; Shortcuts under the previous name; the new ones below replace them.
@@ -83,7 +93,10 @@ Type: files; Name: "{app}\{#LegacyName}.*"
 Source: "{#SourceDir}\HandyTranslate.*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\*"; Excludes: "HandyTranslate.*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 #else
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The process must start with the selected host before any managed code can run.
+Source: "{#SourceDir}\*"; Excludes: "HandyTranslate.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\HandyTranslate.exe"; DestDir: "{app}"; Tasks: not legacywindows; Flags: ignoreversion
+Source: "{#CompatHost}"; DestDir: "{app}"; DestName: "HandyTranslate.exe"; Tasks: legacywindows; Flags: ignoreversion
 #endif
 
 [Icons]
@@ -105,6 +118,16 @@ Filename: "{app}\HandyTranslate.exe"; Parameters: "--updated --background"; Flag
 var
   LegacyDir: String;
 
+function AppDirectory(Param: String): String;
+var
+  Previous: String;
+begin
+  Result := ExpandConstant('{autopf}\HandyTranslate');
+  if RegQueryStringValue(HKCU, '{#UninstallKey}', 'Inno Setup: App Path', Previous)
+      and (Previous <> '') and FileExists(AddBackslash(Previous) + 'HandyTranslate.exe') then
+    Result := Previous;
+end;
+
 function RelaunchAfterUpdate(Mode: String): Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = Mode;
@@ -125,7 +148,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B9E-3A57-4C1E-9B7D-2E8A41D3C0F5}_is1',
+  if not RegQueryStringValue(HKCU, '{#UninstallKey}',
       'Inno Setup: App Path', LegacyDir) or not FileExists(AddBackslash(LegacyDir) + '{#LegacyName}.exe') then
     LegacyDir := ''
   else
@@ -191,13 +214,13 @@ begin
   begin
     // An update started from the app, which has quit for it: start the installed version again rather than leave none.
     if (ExpandConstant('{param:RELAUNCH|0}') <> '0')
-        and RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B9E-3A57-4C1E-9B7D-2E8A41D3C0F5}_is1', 'Inno Setup: App Path', OldDir)
+        and RegQueryStringValue(HKCU, '{#UninstallKey}', 'Inno Setup: App Path', OldDir)
         and FileExists(AddBackslash(OldDir) + 'HandyTranslate.exe') then
       Exec(AddBackslash(OldDir) + 'HandyTranslate.exe', '--background', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
   end
-  else if MsgBox('无法加载 .NET ' + RuntimeMajor + ' 桌面运行时（x64），安装已停止。' + #13#10#13#10 +
-      '可以改用完整安装包 HandyTranslate-Setup-{#AppVersion}.exe，它自带运行时，不需要另外安装；' +
-      '也可以先安装或修复 .NET ' + RuntimeMajor + ' 桌面运行时，再运行这个安装包。' + #13#10#13#10 +
+  else if MsgBox('.NET ' + RuntimeMajor + ' 桌面运行时（x64）启动检查未通过，安装已停止。' + #13#10#13#10 +
+      '可改用自带运行时的完整版 HandyTranslate-Setup-{#AppVersion}.exe，或安装、修复桌面运行时。' + #13#10 +
+      '如果旧系统无法更新且程序启动后立即退出，请在完整版的“选择附加任务”页勾选“旧版 Windows 兼容模式”。' + #13#10#13#10 +
       '现在打开微软的 .NET ' + RuntimeMajor + ' 下载页面吗？', mbConfirmation, MB_YESNO) = IDYES then
     ShellExec('open', RuntimePage, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
 end;
